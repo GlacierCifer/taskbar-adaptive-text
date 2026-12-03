@@ -116,6 +116,12 @@ TranslucentTB 是原生 Win32 程序，托盘菜单是代码里写死构建的�
 2. 双击 `%LOCALAPPDATA%\TaskbarAdaptiveText\TaskbarTray.vbs`
 3. 注销或重启，开机启动项会自动拉起
 
+## 换成自己的图标（可选）
+
+把任意 `.ico` 命名为 `app.ico`，放进安装目录 `%LOCALAPPDATA%\TaskbarAdaptiveText\`（或放进压缩包根目录后重新安装），**托盘图标和开始菜单快捷方式都会用它**。
+
+注意：`.ico` 里最好带 16×16 或 32×32 一张，托盘区域只显示到 16 px，太大的图会被缩放，边缘可能糊。
+
 ## 卸载
 
 双击 `uninstall.cmd`：停托盘 → 删启动项 → 把 TranslucentTB 还原为完全透明 → 删除安装目录。
