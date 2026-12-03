@@ -5,7 +5,5 @@ TaskbarText.pid
 *.pid
 dist/
 *.zip
-app.ico
 
 _*.png
-
