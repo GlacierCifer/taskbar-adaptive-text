@@ -9,139 +9,15 @@
 $ErrorActionPreference = 'SilentlyContinue'
 
 # ---------------------------------------------------------------
-# TaskbarStyle.ps1 - 任务栏外观：深色 / 浅色 / 自适应 / 自定义
+# TaskbarStyle.ps1 - 面板：深色 / 浅色 / 自适应 / 自定义
+# 也可以用 -Apply 让它无界面地应用模式（供托盘与开机恢复调用）
 #
 # 作者：竺笋（GlacierCifer）
-# 第三方插件功能。有 bug 请反馈给作者，与 TranslucentTB 原作者无关。
+# 第三方插件。有 bug 请反馈给作者，与 TranslucentTB 原作者无关。
 # ---------------------------------------------------------------
 
-$Root       = Split-Path -Parent $MyInvocation.MyCommand.Path
-$CfgFile    = Join-Path $Root 'config.json'
-$WatcherVbs = Join-Path $Root 'TaskbarText.vbs'
-$Persist    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-$Credit     = '第三方插件功能 · 有 Bug 请找 竺笋（GlacierCifer）· 与 TranslucentTB 原作者无关'
-
-$pkgDir = Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like '*TranslucentTB*' } | Select-Object -First 1
-$Pfn   = $null
-$TbCfg = $null
-if ($pkgDir) {
-    $Pfn   = $pkgDir.Name
-    $TbCfg = Join-Path $pkgDir.FullName 'RoamingState\settings.json'
-}
-
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class TbStyleNative {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
-}
-"@
-
-function Set-TextMode([string]$mode) {          # 'white' | 'black'
-    $target = 1
-    if ($mode -eq 'white') { $target = 0 }
-    $cur = (Get-ItemProperty -Path $Persist -Name SystemUsesLightTheme -ErrorAction SilentlyContinue).SystemUsesLightTheme
-    if ($null -ne $cur -and [int]$cur -eq $target) { return }
-    Set-ItemProperty -Path $Persist -Name SystemUsesLightTheme -Value $target
-    $r = [IntPtr]::Zero
-    [TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero,
-        'ImmersiveColorSet', 2, 2000, [ref]$r) | Out-Null
-}
-
-# ---------------------------------------------------------------- TranslucentTB
-
-function Get-TbColor {
-    if (-not $TbCfg -or -not (Test-Path $TbCfg)) { return $null }
-    $raw = Get-Content $TbCfg -Raw
-    $m = [regex]::Match($raw, '(?s)"desktop_appearance"\s*:\s*\{.*?"color"\s*:\s*"([^"]*)"')
-    if ($m.Success) { return $m.Groups[1].Value }
-    return $null
-}
-
-function Stop-Tb {
-    Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force
-    $i = 0
-    while ((Get-Process TranslucentTB -ErrorAction SilentlyContinue) -and $i -lt 20) {
-        Start-Sleep -Milliseconds 150; $i++
-    }
-}
-
-function Start-Tb {
-    if (-not $Pfn) { return }
-    Start-Process 'explorer.exe' -ArgumentList ("shell:AppsFolder\{0}!TranslucentTB" -f $Pfn)
-    $i = 0
-    while (-not (Get-Process TranslucentTB -ErrorAction SilentlyContinue) -and $i -lt 24) {
-        Start-Sleep -Milliseconds 250; $i++
-    }
-}
-
-function Set-TbColor([string]$argb8) {
-    if (-not $TbCfg -or -not (Test-Path $TbCfg)) { return }
-    if (-not $argb8) { $argb8 = '#00000000' }
-    if ((Get-TbColor) -ieq $argb8) { return }
-    Stop-Tb
-    $raw = Get-Content $TbCfg -Raw
-    $pattern = '(?s)("desktop_appearance"\s*:\s*\{.*?"accent"\s*:\s*")[^"]*(",\s*"color"\s*:\s*")[^"]*(")'
-    $new = [regex]::Replace($raw, $pattern, {
-        param($m)
-        $m.Groups[1].Value + 'clear' + $m.Groups[2].Value + $argb8 + $m.Groups[3].Value
-    })
-    Set-Content -Path $TbCfg -Value $new -Encoding utf8 -NoNewline
-    Start-Tb
-}
-
-# ---------------------------------------------------------------- watcher
-
-function Stop-Watcher {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*TaskbarText.ps1*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-}
-
-function Start-Watcher {
-    Stop-Watcher
-    Start-Sleep -Milliseconds 300
-    Start-Process 'wscript.exe' -ArgumentList ('"' + $WatcherVbs + '"')
-}
-
-# ---------------------------------------------------------------- config
-
-function Read-Config {
-    $default = [pscustomobject]@{ mode = 'auto'; color = '#000000'; alpha = 60; text = 'white' }
-    if (-not (Test-Path $CfgFile)) { return $default }
-    try {
-        $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
-        if (-not $j.mode) { return $default }
-        return $j
-    } catch { return $default }
-}
-
-function Save-Config([string]$m, [string]$c, [int]$a, [string]$t) {
-    [pscustomobject]@{ mode = $m; color = $c; alpha = $a; text = $t } |
-        ConvertTo-Json -Compress | Set-Content -Path $CfgFile -Encoding utf8
-}
-
-function Get-Hex8([string]$rgb, [int]$pct) {
-    $rgb = $rgb.TrimStart('#')
-    if ($rgb.Length -ne 6) { $rgb = '000000' }
-    $al = [int][math]::Round([math]::Max(0, [math]::Min(100, $pct)) * 255 / 100)
-    return ('#{0}{1:X2}' -f $rgb.ToUpper(), $al)
-}
-
-function Invoke-Apply([string]$m, [string]$c, [int]$a, [string]$t) {
-    switch ($m) {
-        'dark'   { Set-TbColor $null; Stop-Watcher; Set-TextMode 'white' }
-        'light'  { Set-TbColor $null; Stop-Watcher; Set-TextMode 'black' }
-        'auto'   { Set-TbColor $null; Start-Watcher }
-        'custom' { Stop-Watcher; Set-TbColor (Get-Hex8 $c $a); Set-TextMode $t }
-        default  { Set-TbColor $null; Start-Watcher; $m = 'auto' }
-    }
-    Save-Config $m $c $a $t
-}
-
-# ---------------------------------------------------------------- headless
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $Root 'TaskbarCore.ps1')
 
 if ($Apply) {
     $cfg = Read-Config
@@ -149,18 +25,15 @@ if ($Apply) {
     if (-not $PSBoundParameters.ContainsKey('Color')) { $Color = $cfg.color }
     if (-not $PSBoundParameters.ContainsKey('Alpha')) { $Alpha = [int]$cfg.alpha }
     if (-not $PSBoundParameters.ContainsKey('Text')) { $Text = $cfg.text }
-    Invoke-Apply $Mode $Color $Alpha $Text
+    $null = Apply-Mode $Mode $Color $Alpha $Text
     exit
 }
-
-# ---------------------------------------------------------------- GUI
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $cfg = Read-Config
-if (-not $Mode) { $Mode = [string]$cfg.mode }
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = '任务栏外观'
@@ -337,8 +210,8 @@ $btnApply.Add_Click({
     $lblStatus.Text = '正在应用…'
     $lblStatus.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
-    Invoke-Apply $m $script:customRgb ([int]$tb.Value) $t
-    $desc = @{ dark = '深色（白字，完全透明）'; light = '浅色（黑字，完全透明）'; auto = '自适应（监听中）'; custom = '自定义' }[$m]
+    $null = Apply-Mode $m $script:customRgb ([int]$tb.Value) $t
+    $desc = @{ dark = '深色（白字，完全透明）'; light = '浅色（黑字，完全透明）'; auto = '自适应（托盘里持续跟随壁纸）'; custom = '自定义' }[$m]
     $lblStatus.Text = ('已应用：' + $desc)
     $btnApply.Enabled = $true
 })

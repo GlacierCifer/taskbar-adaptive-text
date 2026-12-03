@@ -17,8 +17,10 @@ Windows 11 的任务栏文字颜色只有白、黑两档，绑定在「Windows �
 |---|---|---|
 | 深色 | 白字 + 任务栏完全透明 | 即时 |
 | 浅色 | 黑字 + 任务栏完全透明 | 即时 |
-| 自适应 | 后台监听壁纸变化，自动切白/黑 | 监听进程约 90 MB，空闲约 0.3% 单核 CPU |
+| 自适应 | 托盘进程内定时器每 3 秒检查壁纸，变了就切 | 不额外占进程 |
 | 自定义 | 底色任意色 + 透明度 0–100% + 文字白/黑 | 改底色时重启一次 TranslucentTB（2–4 秒） |
+
+**常驻只有一个进程**（托盘，约 70–90 MB）。自适应不另开监听进程，靠托盘里的 WinForms 定时器完成。
 
 ## 安装
 
@@ -52,10 +54,19 @@ TranslucentTB 是原生 Win32 程序，托盘菜单是代码里写死构建的�
 
 ## 安装做了什么（都可撤销）
 
-- 复制脚本到 `%LOCALAPPDATA%\TaskbarAdaptiveText`
+- 复制 4 个文件到 `%LOCALAPPDATA%\TaskbarAdaptiveText`
 - 启动文件夹里放一个托盘入口（`TaskbarStyleTray.lnk`）
 - 桌面**不**建快捷方式
 - 不装服务、不装驱动、不需要管理员权限
+
+文件清单：
+
+| 文件 | 作用 |
+|---|---|
+| `TaskbarCore.ps1` | 共享核心：切模式、改 TB 配置、算壁纸亮度 |
+| `TaskbarTray.ps1` | 托盘图标 + 菜单 + 自适应定时器（常驻） |
+| `TaskbarStyle.ps1` | 面板（自定义颜色/透明度） |
+| `TaskbarTray.vbs` | 无窗口启动器（wscript） |
 
 ## 使用
 
@@ -74,26 +85,26 @@ TranslucentTB 是原生 Win32 程序，托盘菜单是代码里写死构建的�
 ```
 
 - **深色 / 浅色**：文字色立刻切换，任务栏保持完全透明
-- **自适应**：只有这个模式会启动后台监听；切到别的模式会自动停掉
+- **自适应**：壁纸变了才重新判断亮度（每 3 秒检查一次“当前壁纸是不是换了”）
 - **自定义**：打开面板，选底色（任意色 + 透明度）和文字白/黑
 
 ## 卸载
 
-双击 `uninstall.cmd`：停托盘与监听 → 删启动项 → 把 TranslucentTB 还原为完全透明 → 删除安装目录。
+双击 `uninstall.cmd`：停托盘 → 删启动项 → 把 TranslucentTB 还原为完全透明 → 删除安装目录。
 
 Windows 的深色/浅色模式会保持在卸载时的状态，可在 `设置 > 个性化 > 颜色` 里改回。
 
 ## 原理（三句话）
 
 1. 改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`（0 = 深色/白字，1 = 浅色/黑字），再向所有顶层窗口广播 `WM_SETTINGCHANGE` + `ImmersiveColorSet`，shell 立刻重绘任务栏，**不用重启资源管理器**。
-2. 自适应：取当前壁纸底部 3% 的平均亮度，阈值 140 决定白/黑。如果装了 MotionWallpaper，优先读它当前壁纸的封面帧。
+2. 自适应：取当前壁纸底部 3% 的平均亮度，阈值 140 决定白/黑。装了 MotionWallpaper 时优先读它当前壁纸的封面帧，否则读 Windows 壁纸文件。
 3. 自定义底色：改写 TranslucentTB 的 `settings.json` 里 `desktop_appearance` 的 `accent` / `color`（格式是 `#RRGGBBAA`，alpha 在**末尾**），然后重启 TB 让它重新读配置——TB 没有 IPC 也没有 CLI，只在启动时读配置。
 
 ## 已知限制
 
 - **文字只有白/黑两档**：Windows 没有对外接口，除非注入 explorer 改 XAML（不推荐，系统一更新就可能崩）。
 - 自动安装依赖网络；下载失败会退回到「打开商店页面」。
-- 视频壁纸用封面帧判断，播放中不会闪；换壁纸后最多 5 秒生效。
+- 视频壁纸用封面帧判断，播放中不会闪；换壁纸后最多 3 秒生效。
 - 壁纸底部明暗各半时，平均亮度会折中，可能判错一档。
 - 脚本未签名，首次运行可能被 SmartScreen / 安全软件提示。
 - 托盘图标可能被 Windows 折叠进 `^`，需要手动拖出来固定。

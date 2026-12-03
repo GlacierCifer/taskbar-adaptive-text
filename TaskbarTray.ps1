@@ -1,15 +1,18 @@
 ﻿$ErrorActionPreference = 'SilentlyContinue'
 
 # ---------------------------------------------------------------
-# TaskbarTray.ps1 - 托盘入口（替代桌面快捷方式）
-# 托盘右键：深色 / 浅色 / 自适应 / 自定义… / 打开面板 / 退出
+# TaskbarTray.ps1 - 托盘入口 + 自适应定时器（单进程）
+#
+# 一个进程同时负责：
+#   - 托盘菜单（深色 / 浅色 / 自适应 / 自定义… / 打开面板 / 退出）
+#   - 自适应模式下的壁纸亮度检测（WinForms 定时器，每 3 秒一次）
 #
 # 作者：竺笋（GlacierCifer）
 # 第三方插件。有 bug 请反馈给作者，与 TranslucentTB 原作者无关。
 # ---------------------------------------------------------------
 
-$Root    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$StylePs = Join-Path $Root 'TaskbarStyle.ps1'
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $Root 'TaskbarCore.ps1')
 
 # 单实例
 $other = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
@@ -19,18 +22,32 @@ if ($other) { exit }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-function Invoke-Style([string]$mode) {
-    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-           '-File', $StylePs, '-Apply')
-    if ($mode) { $a += @('-Mode', $mode) }
-    Start-Process 'powershell.exe' -WindowStyle Hidden -ArgumentList $a
+$cfg = Read-Config
+$script:mode     = [string]$cfg.mode
+$script:color    = [string]$cfg.color
+$script:alpha    = [int]$cfg.alpha
+$script:text     = [string]$cfg.text
+$script:lastKind = $null
+$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+
+function Set-AndApply([string]$m) {
+    $script:mode = $m
+    $null = Apply-Mode $m $script:color $script:alpha $script:text
+    $script:lastKind = $null
+    $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 }
 
 function Open-Panel {
     Start-Process 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $StylePs
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Root 'TaskbarStyle.ps1')
     )
 }
+
+# 启动时恢复上次模式
+$null = Apply-Mode $script:mode $script:color $script:alpha $script:text
+$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+
+# ---------------------------------------------------------------- 托盘
 
 $ni = New-Object System.Windows.Forms.NotifyIcon
 $ni.Icon = [System.Drawing.SystemIcons]::Application
@@ -48,9 +65,9 @@ $null = $menu.Items.Add('-')
 $null = $menu.Items.Add('关于 / 卸载')
 $null = $menu.Items.Add('退出')
 
-$menu.Items[0].Add_Click({ Invoke-Style 'dark' })
-$menu.Items[1].Add_Click({ Invoke-Style 'light' })
-$menu.Items[2].Add_Click({ Invoke-Style 'auto' })
+$menu.Items[0].Add_Click({ Set-AndApply 'dark' })
+$menu.Items[1].Add_Click({ Set-AndApply 'light' })
+$menu.Items[2].Add_Click({ Set-AndApply 'auto' })
 $menu.Items[3].Add_Click({ Open-Panel })
 $menu.Items[5].Add_Click({ Open-Panel })
 $menu.Items[7].Add_Click({
@@ -73,7 +90,41 @@ $menu.Items[8].Add_Click({
 $ni.ContextMenuStrip = $menu
 $ni.add_DoubleClick({ Open-Panel })
 
-# 启动时恢复上次的模式（auto 会顺带拉起监听）
-Invoke-Style ''
+# ---------------------------------------------------------------- 定时器
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 3000
+$timer.Add_Tick({
+    # 1) 面板改过设置？同步进来（面板已自行应用，这里只同步状态）
+    if (Test-Path $CfgFile) {
+        $stamp = (Get-Item $CfgFile).LastWriteTimeUtc
+        if ($stamp -ne $script:cfgStamp) {
+            $script:cfgStamp = $stamp
+            $c = Read-Config
+            if ([string]$c.mode -ne $script:mode) {
+                $script:mode     = [string]$c.mode
+                $script:color    = [string]$c.color
+                $script:alpha    = [int]$c.alpha
+                $script:text     = [string]$c.text
+                $script:lastKind = $null
+            }
+        }
+    }
+
+    # 2) 自适应：壁纸变了才重新判断亮度
+    if ($script:mode -eq 'auto') {
+        $src = Get-TargetSource
+        if ($src -and $src.Kind -ne $script:lastKind) {
+            $script:lastKind = $src.Kind
+            $lum = Get-BandLuminance $src.Path
+            if ($null -ne $lum) {
+                $m = 'black'
+                if ($lum -lt $Threshold) { $m = 'white' }
+                Set-TextMode $m
+            }
+        }
+    }
+})
+$timer.Start()
 
 [System.Windows.Forms.Application]::Run()

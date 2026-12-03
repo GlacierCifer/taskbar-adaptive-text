@@ -74,8 +74,8 @@ Write-Host '任务栏文字自适应 —— 安装'
 Write-Host "安装目录：$dst"
 Write-Host ''
 
-# 1. 停掉旧的监听与托盘
-foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
+# 1. 停掉旧的托盘 / 旧版监听
+foreach ($name in @('TaskbarTray.ps1', 'TaskbarText.ps1')) {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like "*$name*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -83,17 +83,19 @@ foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
 
 # 2. 复制脚本
 New-Item -ItemType Directory -Path $dst -Force | Out-Null
-foreach ($f in @('TaskbarText.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1',
-                 'TaskbarText.vbs', 'TaskbarTray.vbs')) {
+foreach ($f in @('TaskbarCore.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1', 'TaskbarTray.vbs')) {
     $s = Join-Path $src $f
     if (Test-Path $s) { Copy-Item $s (Join-Path $dst $f) -Force }
 }
+
+# 保留已有设置；首次安装时可带一份 config.json 过来
 $cfgDst = Join-Path $dst 'config.json'
 $cfgSrc = Join-Path $src 'config.json'
 if (-not (Test-Path $cfgDst) -and (Test-Path $cfgSrc)) { Copy-Item $cfgSrc $cfgDst -Force }
 
-# 清理旧版本残留的启动器
-foreach ($old in @('Restore.vbs', 'TaskbarStyle.vbs')) {
+# 清理旧版本残留
+foreach ($old in @('Restore.vbs', 'TaskbarStyle.vbs', 'TaskbarText.ps1', 'TaskbarText.vbs',
+                   'TaskbarText.log', 'TaskbarText.pid')) {
     $p = Join-Path $dst $old
     if (Test-Path $p) { Remove-Item $p -Force }
 }
@@ -107,8 +109,10 @@ $desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外�
 if (Test-Path $desktopLnk) { Remove-Item $desktopLnk -Force }
 
 $startup = [Environment]::GetFolderPath('Startup')
-$oldLnk = Join-Path $startup 'TaskbarStyleRestore.lnk'
-if (Test-Path $oldLnk) { Remove-Item $oldLnk -Force }
+foreach ($old in @('TaskbarStyleRestore.lnk', 'TaskbarStyleTray.lnk')) {
+    $p = Join-Path $startup $old
+    if (Test-Path $p) { Remove-Item $p -Force }
+}
 
 $lnkBoot = Join-Path $startup 'TaskbarStyleTray.lnk'
 $sc = $ws.CreateShortcut($lnkBoot)
@@ -118,7 +122,7 @@ $sc.WorkingDirectory = $dst
 $sc.Description = '任务栏外观（第三方插件）——托盘入口'
 $sc.Save()
 
-# 5. 立刻启动托盘并恢复上次模式
+# 5. 启动托盘（单进程，自带自适应定时器）
 Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'TaskbarTray.vbs') + '"')
 Start-Sleep -Seconds 4
 
@@ -128,7 +132,7 @@ Write-Host '桌面不建快捷方式；托盘里会出现「任务栏外观」�
 if (-not $tbOk) {
     Write-Host ''
     Write-Host '注意：TranslucentTB 尚未装好。深色/浅色/自适应可用，' -ForegroundColor Yellow
-    Write-Host '“自定义底色”要等它装完后再打开托盘菜单用一次。' -ForegroundColor Yellow
+    Write-Host '“自定义底色”要等它装完后再用一次。' -ForegroundColor Yellow
 }
 Write-Host ''
 Write-Host '安装完成。' -ForegroundColor Green

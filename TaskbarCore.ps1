@@ -1,0 +1,222 @@
+﻿# ---------------------------------------------------------------
+# TaskbarCore.ps1 - 共享核心（被托盘与面板 dot-source）
+#
+# 作者：竺笋（GlacierCifer）
+# 第三方插件。有 bug 请反馈给作者，与 TranslucentTB 原作者无关。
+#
+# 约定：调用方需先定义 $Root（脚本所在目录）再 dot-source 本文件。
+# ---------------------------------------------------------------
+
+$CfgFile   = Join-Path $Root 'config.json'
+$Persist   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$Desktop   = 'HKCU:\Control Panel\Desktop'
+$Threshold = 140      # 亮度阈值 0-255：低于 -> 白字；高于 -> 黑字
+$BandRatio = 0.03     # 取壁纸底部 3%（1600px 屏约等于 48px 任务栏）
+$Credit    = '第三方插件功能 · 有 Bug 请找 竺笋（GlacierCifer）· 与 TranslucentTB 原作者无关'
+
+# TranslucentTB 定位（MSIX 版本）
+$pkgDir = Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like '*TranslucentTB*' } | Select-Object -First 1
+$Pfn   = $null
+$TbCfg = $null
+if ($pkgDir) {
+    $Pfn   = $pkgDir.Name
+    $TbCfg = Join-Path $pkgDir.FullName 'RoamingState\settings.json'
+}
+
+if (-not ('TbStyleNative' -as [type])) {
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class TbStyleNative {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+}
+"@
+}
+
+# ------------------------------------------------ 文字颜色（Windows 模式）
+
+function Set-TextMode([string]$mode) {          # 'white' | 'black'
+    $target = 1
+    if ($mode -eq 'white') { $target = 0 }
+    $cur = (Get-ItemProperty -Path $Persist -Name SystemUsesLightTheme -ErrorAction SilentlyContinue).SystemUsesLightTheme
+    if ($null -ne $cur -and [int]$cur -eq $target) { return }
+    Set-ItemProperty -Path $Persist -Name SystemUsesLightTheme -Value $target
+    $r = [IntPtr]::Zero
+    [TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero,
+        'ImmersiveColorSet', 2, 2000, [ref]$r) | Out-Null
+}
+
+# ------------------------------------------------ TranslucentTB 底色
+
+function Get-TbColor {
+    if (-not $TbCfg -or -not (Test-Path $TbCfg)) { return $null }
+    $raw = Get-Content $TbCfg -Raw
+    $m = [regex]::Match($raw, '(?s)"desktop_appearance"\s*:\s*\{.*?"color"\s*:\s*"([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Stop-Tb {
+    Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force
+    $i = 0
+    while ((Get-Process TranslucentTB -ErrorAction SilentlyContinue) -and $i -lt 20) {
+        Start-Sleep -Milliseconds 150; $i++
+    }
+}
+
+function Start-Tb {
+    if (-not $Pfn) { return }
+    Start-Process 'explorer.exe' -ArgumentList ("shell:AppsFolder\{0}!TranslucentTB" -f $Pfn)
+    $i = 0
+    while (-not (Get-Process TranslucentTB -ErrorAction SilentlyContinue) -and $i -lt 24) {
+        Start-Sleep -Milliseconds 250; $i++
+    }
+}
+
+function Set-TbColor([string]$argb8) {
+    if (-not $TbCfg -or -not (Test-Path $TbCfg)) { return }
+    if (-not $argb8) { $argb8 = '#00000000' }
+    if ((Get-TbColor) -ieq $argb8) { return }
+    Stop-Tb
+    $raw = Get-Content $TbCfg -Raw
+    $pattern = '(?s)("desktop_appearance"\s*:\s*\{.*?"accent"\s*:\s*")[^"]*(",\s*"color"\s*:\s*")[^"]*(")'
+    $new = [regex]::Replace($raw, $pattern, {
+        param($m)
+        $m.Groups[1].Value + 'clear' + $m.Groups[2].Value + $argb8 + $m.Groups[3].Value
+    })
+    Set-Content -Path $TbCfg -Value $new -Encoding utf8 -NoNewline
+    Start-Tb
+}
+
+# ------------------------------------------------ 配置
+
+function Read-Config {
+    $default = [pscustomobject]@{ mode = 'auto'; color = '#000000'; alpha = 60; text = 'white' }
+    if (-not (Test-Path $CfgFile)) { return $default }
+    try {
+        $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
+        if (-not $j.mode) { return $default }
+        return $j
+    } catch { return $default }
+}
+
+function Save-Config([string]$m, [string]$c, [int]$a, [string]$t) {
+    [pscustomobject]@{ mode = $m; color = $c; alpha = $a; text = $t } |
+        ConvertTo-Json -Compress | Set-Content -Path $CfgFile -Encoding utf8
+}
+
+function Get-Hex8([string]$rgb, [int]$pct) {
+    $rgb = $rgb.TrimStart('#')
+    if ($rgb.Length -ne 6) { $rgb = '000000' }
+    $al = [int][math]::Round([math]::Max(0, [math]::Min(100, $pct)) * 255 / 100)
+    return ('#{0}{1:X2}' -f $rgb.ToUpper(), $al)
+}
+
+# ------------------------------------------------ 壁纸来源与亮度
+
+function Get-MotionAppPath {
+    # MotionWallpaper 在跑时，其进程目录就是程序目录（含 Config\Wallpapers）
+    $p = Get-Process 'motionwallpaper-agent', 'MotionWallpaper' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($p -and $p.Path) {
+        $d = Split-Path $p.Path -Parent
+        if (Test-Path (Join-Path $d 'Config\runtime.json')) { return $d }
+    }
+    return $null
+}
+
+function Get-ActiveMediaId([string]$appPath) {
+    $rt = Join-Path $appPath 'Config\runtime.json'
+    if (-not (Test-Path $rt)) { return $null }
+    try {
+        $j = Get-Content $rt -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($j.activeMediaId) { return [string]$j.activeMediaId }
+        foreach ($d in $j.displayStates) {
+            if ($d.mediaId -and $d.state -eq 'applied') { return [string]$d.mediaId }
+        }
+    } catch { }
+    return $null
+}
+
+function Get-MediaFolder([string]$appPath, [string]$mediaId) {
+    $groups = Join-Path $appPath 'Wallpapers\Groups'
+    if (-not (Test-Path $groups)) { return $null }
+    foreach ($g in (Get-ChildItem $groups -Directory)) {
+        $v = Join-Path $g.FullName ('Videos\' + $mediaId)
+        if (Test-Path $v) { return $v }
+    }
+    return $null
+}
+
+function Get-TargetSource {
+    $app = Get-MotionAppPath
+    if ($app) {
+        $id = Get-ActiveMediaId $app
+        if ($id) {
+            $dir = Get-MediaFolder $app $id
+            if ($dir) {
+                $poster = Join-Path $dir 'poster.png'
+                if (Test-Path $poster) {
+                    return @{ Kind = ('motion:' + $id); Path = $poster }
+                }
+            }
+        }
+    }
+    $wp = (Get-ItemProperty -Path $Desktop -Name WallPaper -ErrorAction SilentlyContinue).WallPaper
+    if ($wp -and (Test-Path $wp)) {
+        $stamp = (Get-Item $wp).LastWriteTimeUtc.Ticks
+        return @{ Kind = ('desktop:' + $wp + ':' + $stamp); Path = $wp }
+    }
+    return $null
+}
+
+function Get-BandLuminance([string]$path) {
+    $img = $null; $bmp = $null
+    try {
+        $img = [System.Drawing.Image]::FromFile($path)
+        $bmp = New-Object System.Drawing.Bitmap $img
+        $bandH = [Math]::Max(2, [int]($bmp.Height * $BandRatio))
+        $stepX = [Math]::Max(1, [int]($bmp.Width / 160))
+        $sum = 0.0; $n = 0
+        for ($y = $bmp.Height - $bandH; $y -lt $bmp.Height; $y += 2) {
+            for ($x = 0; $x -lt $bmp.Width; $x += $stepX) {
+                $p = $bmp.GetPixel($x, $y)
+                $sum += 0.299 * $p.R + 0.587 * $p.G + 0.114 * $p.B
+                $n++
+            }
+        }
+        if ($n -eq 0) { return $null }
+        return $sum / $n
+    } catch {
+        return $null
+    } finally {
+        if ($bmp) { $bmp.Dispose() }
+        if ($img) { $img.Dispose() }
+    }
+}
+
+function Get-AutoTextMode {
+    $src = Get-TargetSource
+    if (-not $src) { return $null }
+    $lum = Get-BandLuminance $src.Path
+    if ($null -eq $lum) { return $null }
+    $mode = 'black'
+    if ($lum -lt $Threshold) { $mode = 'white' }
+    return $mode
+}
+
+# ------------------------------------------------ 应用模式
+
+function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t) {
+    switch ($m) {
+        'dark'   { Set-TbColor $null; Set-TextMode 'white' }
+        'light'  { Set-TbColor $null; Set-TextMode 'black' }
+        'auto'   { Set-TbColor $null; $tm = Get-AutoTextMode; if ($tm) { Set-TextMode $tm } }
+        'custom' { Set-TbColor (Get-Hex8 $c $a); Set-TextMode $t }
+        default  { $m = 'auto'; Set-TbColor $null; $tm = Get-AutoTextMode; if ($tm) { Set-TextMode $tm } }
+    }
+    Save-Config $m $c $a $t
+    return $m
+}
