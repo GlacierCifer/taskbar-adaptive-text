@@ -22,6 +22,7 @@ foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
 $targets = @(
     (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleTray.lnk'),
     (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleRestore.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Programs')) '任务栏外观.lnk'),
     (Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk')
 )
 foreach ($t in $targets) {
