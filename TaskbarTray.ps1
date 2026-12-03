@@ -5,6 +5,7 @@
 #
 # 一个进程同时负责：
 #   - 托盘菜单（深色 / 浅色 / 自适应 / 自定义… / 打开面板 / 退出）
+#   - 菜单项前打勾，标明当前生效的模式
 #   - 自适应模式下的壁纸亮度检测（WinForms 定时器，每 3 秒一次）
 #
 # 作者：竺笋（GlacierCifer）
@@ -30,22 +31,37 @@ $script:text     = [string]$cfg.text
 $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 
+function Get-ModeLabel([string]$m) {
+    $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
+    if ($labels.ContainsKey($m)) { return $labels[$m] }
+    return '自适应'
+}
+
+function Update-MenuState {
+    $m = $script:mode
+    if ($menu) {
+        $menu.Items[0].Checked = ($m -eq 'dark')
+        $menu.Items[1].Checked = ($m -eq 'light')
+        $menu.Items[2].Checked = ($m -eq 'auto')
+        $menu.Items[3].Checked = ($m -eq 'custom')
+    }
+    if ($ni) {
+        $ni.Text = ('任务栏外观：{0} · 第三方插件（有 bug 找 竺笋 / GlacierCifer）' -f (Get-ModeLabel $m))
+    }
+}
+
 function Set-AndApply([string]$m) {
     $script:mode = $m
     $null = Apply-Mode $m $script:color $script:alpha $script:text
     $script:lastKind = $null
     $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+    Update-MenuState
 }
 
 function Open-Panel {
-    Start-Process 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Root 'TaskbarStyle.ps1')
-    )
+    # 用 wscript 拉起，避免控制台闪窗（面板内部会自己把窗口显式 Show 出来）
+    Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $Root 'TaskbarPanel.vbs') + '"')
 }
-
-# 启动时恢复上次模式
-$null = Apply-Mode $script:mode $script:color $script:alpha $script:text
-$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 
 # ---------------------------------------------------------------- 托盘
 
@@ -92,8 +108,16 @@ $menu.Items[8].Add_Click({
     [System.Windows.Forms.Application]::Exit()
 })
 
+# 每次弹出菜单前刷新勾选状态与提示文字
+$menu.Add_Opening({ Update-MenuState })
+
 $ni.ContextMenuStrip = $menu
 $ni.add_DoubleClick({ Open-Panel })
+
+# 启动时恢复上次模式
+$null = Apply-Mode $script:mode $script:color $script:alpha $script:text
+$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+Update-MenuState
 
 # ---------------------------------------------------------------- 定时器
 
@@ -112,6 +136,7 @@ $timer.Add_Tick({
                 $script:alpha    = [int]$c.alpha
                 $script:text     = [string]$c.text
                 $script:lastKind = $null
+                Update-MenuState
             }
         }
     }
