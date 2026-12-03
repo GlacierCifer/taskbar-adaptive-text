@@ -218,4 +218,21 @@ $btnApply.Add_Click({
 
 $btnClose.Add_Click({ $form.Close() })
 
+# 被 wscript / -WindowStyle Hidden 拉起时，首个 ShowWindow 会被 STARTUPINFO 覆盖成隐藏；
+# 窗体 Shown 之后再显式 SW_SHOW 一次，保证能看见。
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class PanelShow {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+}
+"@ -ErrorAction SilentlyContinue
+$form.Add_Shown({
+    [PanelShow]::ShowWindow($form.Handle, 5) | Out-Null
+    [PanelShow]::ShowWindow($form.Handle, 9) | Out-Null
+    [PanelShow]::SetForegroundWindow($form.Handle) | Out-Null
+    $form.Activate()
+})
+
 [void]$form.ShowDialog()
