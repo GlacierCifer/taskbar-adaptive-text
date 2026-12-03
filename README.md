@@ -5,6 +5,22 @@
 > ⚠️ 这是第三方插件功能。**有 bug 请反馈给 竺笋（GlacierCifer），不要去打扰 TranslucentTB 的作者。**
 > 本工具不包含、也不修改 TranslucentTB 的代码，只读写它的设置文件。
 
+## 一键安装（在线）
+
+PowerShell 里执行这一行即可（装好本体 + 插件，全程不用点下一步）：
+
+```powershell
+irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@main/bootstrap.ps1 | iex
+```
+
+国内 jsDelivr 慢的话，换成镜像：
+
+```powershell
+irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-adaptive-text/main/bootstrap.ps1 | iex
+```
+
+也可以下载仓库 zip，解压后双击 `install.cmd`。
+
 ## 它解决什么问题
 
 Windows 11 的任务栏文字颜色只有白、黑两档，绑定在「Windows 模式」（浅色 / 深色）上，**不随壁纸变化**。配合 TranslucentTB 把任务栏做透明之后，遇到深色底壁纸就会出现「黑字压在黑底上」——完全看不清。
