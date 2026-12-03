@@ -10,13 +10,13 @@
 PowerShell 里执行这一行即可（装好本体 + 插件，全程不用点下一步）：
 
 ```powershell
-irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@main/bootstrap.ps1 | iex
+irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@v1.2.5/bootstrap.ps1 | iex
 ```
 
 国内 jsDelivr 慢的话，换成镜像：
 
 ```powershell
-irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-adaptive-text/main/bootstrap.ps1 | iex
+irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-adaptive-text/v1.2.5/bootstrap.ps1 | iex
 ```
 
 也可以下载仓库 zip，解压后双击 `install.cmd`。
@@ -26,7 +26,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-ad
 Windows 10/11 自带 PowerShell（`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`），在 cmd 里直接跑这一行即可：
 
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@main/bootstrap.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@v1.2.5/bootstrap.ps1 | iex"
 ```
 
 真会失败的只有两种情况：组策略/安全软件禁止执行脚本（这属于管理员策略，不建议绕过），或者系统被精简掉了 PowerShell（极少见，而且插件本身也依赖它，只能换机器）。
