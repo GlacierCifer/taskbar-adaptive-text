@@ -41,7 +41,23 @@ if (-not $ok) {
     exit 1
 }
 
-Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+$extracted = $false
+try {
+    Expand-Archive -LiteralPath $zip -DestinationPath $dir -ErrorAction Stop
+    $extracted = $true
+} catch {
+    # 兜底：某些 PowerShell 5.1 上 Expand-Archive 会因 .NET 重载缺失而失败
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $dir)
+        $extracted = $true
+    } catch { }
+}
+if (-not $extracted) {
+    Write-Host 'Extract failed.' -ForegroundColor Red
+    exit 1
+}
 $installer = Join-Path $dir ("taskbar-adaptive-text-$branch\install.ps1")
 if (-not (Test-Path $installer)) {
     Write-Host 'install.ps1 not found in the downloaded package.' -ForegroundColor Red
