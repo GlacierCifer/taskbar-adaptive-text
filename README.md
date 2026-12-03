@@ -21,6 +21,16 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-ad
 
 也可以下载仓库 zip，解压后双击 `install.cmd`。
 
+### 只有 cmd 窗口？也能装
+
+Windows 10/11 自带 PowerShell（`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`），在 cmd 里直接跑这一行即可：
+
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@main/bootstrap.ps1 | iex"
+```
+
+真会失败的只有两种情况：组策略/安全软件禁止执行脚本（这属于管理员策略，不建议绕过），或者系统被精简掉了 PowerShell（极少见，而且插件本身也依赖它，只能换机器）。
+
 ## 它解决什么问题
 
 Windows 11 的任务栏文字颜色只有白、黑两档，绑定在「Windows 模式」（浅色 / 深色）上，**不随壁纸变化**。配合 TranslucentTB 把任务栏做透明之后，遇到深色底壁纸就会出现「黑字压在黑底上」——完全看不清。
