@@ -122,12 +122,23 @@ $sc.WorkingDirectory = $dst
 $sc.Description = '任务栏外观（第三方插件）——托盘入口'
 $sc.Save()
 
+# 开始菜单快捷方式：退出后从这里重新打开（不占桌面）
+$programs = [Environment]::GetFolderPath('Programs')
+$lnkStart = Join-Path $programs '任务栏外观.lnk'
+$sc3 = $ws.CreateShortcut($lnkStart)
+$sc3.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$sc3.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
+$sc3.WorkingDirectory = $dst
+$sc3.Description = '任务栏外观（第三方插件）'
+$sc3.Save()
+
 # 5. 启动托盘（单进程，自带自适应定时器）
 Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'TaskbarTray.vbs') + '"')
 Start-Sleep -Seconds 4
 
 Write-Host ''
 Write-Host "开机启动项：$lnkBoot"
+Write-Host "开始菜单：  $lnkStart"
 Write-Host '桌面不建快捷方式；托盘里会出现「任务栏外观」图标，右键切换模式。'
 if (-not $tbOk) {
     Write-Host ''

@@ -82,6 +82,11 @@ $menu.Items[7].Add_Click({
     $null = [System.Windows.Forms.MessageBox]::Show($msg, '关于')
 })
 $menu.Items[8].Add_Click({
+    $ans = [System.Windows.Forms.MessageBox]::Show(
+        "退出后自适应会停止（当前文字颜色会保留）。`r`n`r`n想再打开：开始菜单搜索「任务栏外观」。`r`n`r`n确定退出？",
+        '任务栏外观', [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
     $ni.Visible = $false
     $ni.Dispose()
     [System.Windows.Forms.Application]::Exit()
