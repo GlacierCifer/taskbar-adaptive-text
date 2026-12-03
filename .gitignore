@@ -7,3 +7,5 @@ dist/
 *.zip
 app.ico
 
+_*.png
+
