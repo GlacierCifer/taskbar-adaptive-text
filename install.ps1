@@ -101,6 +101,13 @@ foreach ($old in @('Restore.vbs', 'TaskbarStyle.vbs', 'TaskbarText.ps1', 'Taskba
     if (Test-Path $p) { Remove-Item $p -Force }
 }
 
+# 自定义图标（可选）：包内放了 app.ico 就一起复制并用到快捷方式
+$icoDst = Join-Path $dst 'app.ico'
+$icoSrc = Join-Path $src 'app.ico'
+if (Test-Path $icoSrc) { Copy-Item $icoSrc $icoDst -Force }
+$iconLoc = ''
+if (Test-Path $icoDst) { $iconLoc = $icoDst + ',0' }
+
 # 3. 确保本体存在
 $tbOk = Install-Tb
 if ($tbOk) { Start-Tb }
@@ -121,6 +128,7 @@ $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
 $sc.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
 $sc.WorkingDirectory = $dst
 $sc.Description = '任务栏外观（第三方插件）——托盘入口'
+if ($iconLoc) { $sc.IconLocation = $iconLoc }
 $sc.Save()
 
 # 开始菜单快捷方式：退出后从这里重新打开（不占桌面）
@@ -131,6 +139,7 @@ $sc3.TargetPath = "$env:SystemRoot\System32\wscript.exe"
 $sc3.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
 $sc3.WorkingDirectory = $dst
 $sc3.Description = '任务栏外观（第三方插件）'
+if ($iconLoc) { $sc3.IconLocation = $iconLoc }
 $sc3.Save()
 
 # 5. 启动托盘（单进程，自带自适应定时器）

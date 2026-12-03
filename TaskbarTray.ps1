@@ -66,7 +66,13 @@ function Open-Panel {
 # ---------------------------------------------------------------- 托盘
 
 $ni = New-Object System.Windows.Forms.NotifyIcon
-$ni.Icon = [System.Drawing.SystemIcons]::Application
+$icoPath = Join-Path $Root 'app.ico'
+if (Test-Path $icoPath) {
+    try { $ni.Icon = New-Object System.Drawing.Icon($icoPath) }
+    catch { $ni.Icon = [System.Drawing.SystemIcons]::Application }
+} else {
+    $ni.Icon = [System.Drawing.SystemIcons]::Application
+}
 $ni.Text = '任务栏外观 · 第三方插件（有 bug 找 竺笋 / GlacierCifer）'
 $ni.Visible = $true
 
