@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = 'SilentlyContinue'
 
 # ---------------------------------------------------------------
-# 卸载：停监听、删快捷方式、还原 TranslucentTB 为完全透明、删除安装目录
+# 卸载：停托盘与监听、删启动项、还原 TranslucentTB 为完全透明、删安装目录
 # 作者：竺笋（GlacierCifer）
 # ---------------------------------------------------------------
 
@@ -11,15 +11,18 @@ Write-Host ''
 Write-Host '任务栏文字自适应 —— 卸载'
 Write-Host ''
 
-# 1. 停监听
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*TaskbarText.ps1*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# 1. 停托盘与监听
+foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*$name*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
 
-# 2. 删快捷方式
+# 2. 删启动项与快捷方式
 $targets = @(
-    (Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk'),
-    (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleRestore.lnk')
+    (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleTray.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleRestore.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk')
 )
 foreach ($t in $targets) {
     if (Test-Path $t) { Remove-Item $t -Force; Write-Host "已删除 $t" }
@@ -49,11 +52,11 @@ if ($pkgDir) {
     }
 }
 
-# 4. 删除安装目录
+# 4. 删安装目录
 if (Test-Path $dst) {
     Remove-Item $dst -Recurse -Force
     Write-Host "已删除安装目录 $dst"
 }
 
 Write-Host ''
-Write-Host '卸载完成。Windows 的深色/浅色模式保持卸载时的样子，可在 设置 > 个性化 > 颜色 里改回。' -ForegroundColor Green
+Write-Host '卸载完成。Windows 深/浅色模式保持卸载时的状态，可在 设置 > 个性化 > 颜色 改回。' -ForegroundColor Green

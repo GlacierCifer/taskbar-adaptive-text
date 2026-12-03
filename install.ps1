@@ -1,71 +1,134 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------
-# 安装到 %LOCALAPPDATA%\TaskbarAdaptiveText，并建立桌面/开机快捷方式
+# 安装：检查 / 自动获取 TranslucentTB，安装脚本，注册托盘入口
 # 作者：竺笋（GlacierCifer）  第三方插件，有 bug 请找作者
 # ---------------------------------------------------------------
 
-$src = $PSScriptRoot
-$dst = Join-Path $env:LOCALAPPDATA 'TaskbarAdaptiveText'
-$ws  = New-Object -ComObject WScript.Shell
+$src   = $PSScriptRoot
+$dst   = Join-Path $env:LOCALAPPDATA 'TaskbarAdaptiveText'
+$ws    = New-Object -ComObject WScript.Shell
+$repoKey = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
+$AppxId  = 'CharlesMilette.TranslucentTB'
+$msixUrl = 'https://ghfast.top/https://github.com/TranslucentTB/TranslucentTB/releases/latest/download/bundle.msixbundle'
+
+function Get-TbPackageFullName {
+    $k = Get-ChildItem $repoKey -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -like "*$AppxId*" } | Select-Object -First 1
+    if ($k) { return $k.PSChildName }
+    return $null
+}
+
+function Test-TbInstalled { return [bool](Get-TbPackageFullName) }
+
+function Get-TbPfn {
+    $full = Get-TbPackageFullName
+    if (-not $full) { return $null }
+    $parts = $full -split '_'
+    return ('{0}_{1}' -f $parts[0], $parts[$parts.Count - 1])
+}
+
+function Start-Tb {
+    $pfn = Get-TbPfn
+    if ($pfn -and -not (Get-Process TranslucentTB -ErrorAction SilentlyContinue)) {
+        Start-Process 'explorer.exe' -ArgumentList ("shell:AppsFolder\{0}!TranslucentTB" -f $pfn)
+        Start-Sleep -Seconds 3
+    }
+}
+
+function Install-Tb {
+    if (Test-TbInstalled) { return $true }
+    Write-Host ''
+    Write-Host '未检测到 TranslucentTB，开始自动获取（你也可以稍后自己从商店安装）…' -ForegroundColor Yellow
+
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Host '  [1/3] 通过 winget 安装…'
+        & winget install --id $AppxId --source winget --accept-package-agreements `
+            --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+        Start-Sleep -Seconds 3
+        if (Test-TbInstalled) { Write-Host '  winget 安装成功。' -ForegroundColor Green; return $true }
+    } else {
+        Write-Host '  [1/3] 没有 winget，跳过。'
+    }
+
+    Write-Host '  [2/3] 从官方 GitHub 发布页下载 MSIX 并安装…'
+    $tmp = Join-Path $env:TEMP ('TranslucentTB-{0}.msixbundle' -f (Get-Random))
+    try {
+        Invoke-WebRequest -Uri $msixUrl -OutFile $tmp -TimeoutSec 180
+        Add-AppxPackage -Path $tmp -ErrorAction Stop
+        Start-Sleep -Seconds 3
+        if (Test-TbInstalled) { Write-Host '  MSIX 安装成功。' -ForegroundColor Green; return $true }
+    } catch {
+        Write-Host ('  ! 失败：' + $_.Exception.Message) -ForegroundColor Red
+    } finally {
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-Host '  [3/3] 打开 Microsoft Store，请你手动点“安装”' -ForegroundColor Yellow
+    Start-Process 'ms-windows-store://search/?query=TranslucentTB'
+    return $false
+}
 
 Write-Host ''
 Write-Host '任务栏文字自适应 —— 安装'
 Write-Host "安装目录：$dst"
 Write-Host ''
 
-# 1. 停掉已在运行的监听
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*TaskbarText.ps1*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# 1. 停掉旧的监听与托盘
+foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*$name*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
 
-# 2. 复制文件
+# 2. 复制脚本
 New-Item -ItemType Directory -Path $dst -Force | Out-Null
-foreach ($f in @('TaskbarText.ps1','TaskbarStyle.ps1','TaskbarText.vbs','TaskbarStyle.vbs','Restore.vbs')) {
+foreach ($f in @('TaskbarText.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1',
+                 'TaskbarText.vbs', 'TaskbarTray.vbs')) {
     $s = Join-Path $src $f
     if (Test-Path $s) { Copy-Item $s (Join-Path $dst $f) -Force }
 }
-# 保留已有设置；首次安装时可带一份 config.json 过来
 $cfgDst = Join-Path $dst 'config.json'
 $cfgSrc = Join-Path $src 'config.json'
-if (-not (Test-Path $cfgDst) -and (Test-Path $cfgSrc)) {
-    Copy-Item $cfgSrc $cfgDst -Force
+if (-not (Test-Path $cfgDst) -and (Test-Path $cfgSrc)) { Copy-Item $cfgSrc $cfgDst -Force }
+
+# 清理旧版本残留的启动器
+foreach ($old in @('Restore.vbs', 'TaskbarStyle.vbs')) {
+    $p = Join-Path $dst $old
+    if (Test-Path $p) { Remove-Item $p -Force }
 }
 
-# 3. 快捷方式
-$desktop = [Environment]::GetFolderPath('Desktop')
-$lnkPanel = Join-Path $desktop '任务栏外观.lnk'
-$sc = $ws.CreateShortcut($lnkPanel)
-$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$sc.Arguments = '"' + (Join-Path $dst 'TaskbarStyle.vbs') + '"'
-$sc.WorkingDirectory = $dst
-$sc.Description = '任务栏外观：深色/浅色/自适应/自定义'
-$sc.Save()
+# 3. 确保本体存在
+$tbOk = Install-Tb
+if ($tbOk) { Start-Tb }
+
+# 4. 快捷方式：只留托盘开机入口，桌面不建快捷方式
+$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk'
+if (Test-Path $desktopLnk) { Remove-Item $desktopLnk -Force }
 
 $startup = [Environment]::GetFolderPath('Startup')
-$lnkBoot = Join-Path $startup 'TaskbarStyleRestore.lnk'
-$sc2 = $ws.CreateShortcut($lnkBoot)
-$sc2.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$sc2.Arguments = '"' + (Join-Path $dst 'Restore.vbs') + '"'
-$sc2.WorkingDirectory = $dst
-$sc2.Description = '恢复上次的任务栏外观模式'
-$sc2.Save()
+$oldLnk = Join-Path $startup 'TaskbarStyleRestore.lnk'
+if (Test-Path $oldLnk) { Remove-Item $oldLnk -Force }
 
-# 4. 立刻应用当前模式
-Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'Restore.vbs') + '"')
-Start-Sleep -Seconds 3
+$lnkBoot = Join-Path $startup 'TaskbarStyleTray.lnk'
+$sc = $ws.CreateShortcut($lnkBoot)
+$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$sc.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
+$sc.WorkingDirectory = $dst
+$sc.Description = '任务栏外观（第三方插件）——托盘入口'
+$sc.Save()
 
-Write-Host "桌面快捷方式：$lnkPanel"
-Write-Host "开机启动项：  $lnkBoot"
-
-$pkgDir = Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like '*TranslucentTB*' } | Select-Object -First 1
-if (-not $pkgDir) {
-    Write-Host ''
-    Write-Host '提示：未检测到 TranslucentTB。' -ForegroundColor Yellow
-    Write-Host '深色/浅色/自适应照常可用；只有“自定义底色”需要它。'
-    Write-Host '请到 Microsoft Store 搜索 TranslucentTB 安装后再打开本工具。'
-}
+# 5. 立刻启动托盘并恢复上次模式
+Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'TaskbarTray.vbs') + '"')
+Start-Sleep -Seconds 4
 
 Write-Host ''
-Write-Host '安装完成。双击桌面「任务栏外观」即可切换模式。' -ForegroundColor Green
+Write-Host "开机启动项：$lnkBoot"
+Write-Host '桌面不建快捷方式；托盘里会出现「任务栏外观」图标，右键切换模式。'
+if (-not $tbOk) {
+    Write-Host ''
+    Write-Host '注意：TranslucentTB 尚未装好。深色/浅色/自适应可用，' -ForegroundColor Yellow
+    Write-Host '“自定义底色”要等它装完后再打开托盘菜单用一次。' -ForegroundColor Yellow
+}
+Write-Host ''
+Write-Host '安装完成。' -ForegroundColor Green
