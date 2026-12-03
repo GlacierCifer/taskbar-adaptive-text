@@ -1,0 +1,59 @@
+﻿$ErrorActionPreference = 'SilentlyContinue'
+
+# ---------------------------------------------------------------
+# 卸载：停监听、删快捷方式、还原 TranslucentTB 为完全透明、删除安装目录
+# 作者：竺笋（GlacierCifer）
+# ---------------------------------------------------------------
+
+$dst = Join-Path $env:LOCALAPPDATA 'TaskbarAdaptiveText'
+
+Write-Host ''
+Write-Host '任务栏文字自适应 —— 卸载'
+Write-Host ''
+
+# 1. 停监听
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*TaskbarText.ps1*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+# 2. 删快捷方式
+$targets = @(
+    (Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Startup')) 'TaskbarStyleRestore.lnk')
+)
+foreach ($t in $targets) {
+    if (Test-Path $t) { Remove-Item $t -Force; Write-Host "已删除 $t" }
+}
+
+# 3. 还原 TranslucentTB 为完全透明
+$pkgDir = Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like '*TranslucentTB*' } | Select-Object -First 1
+if ($pkgDir) {
+    $tbCfg = Join-Path $pkgDir.FullName 'RoamingState\settings.json'
+    $pfn   = $pkgDir.Name
+    if (Test-Path $tbCfg) {
+        $cur = [regex]::Match((Get-Content $tbCfg -Raw), '(?s)"desktop_appearance"\s*:\s*\{.*?"color"\s*:\s*"([^"]*)"').Groups[1].Value
+        if ($cur -ine '#00000000') {
+            Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Milliseconds 500
+            $raw = Get-Content $tbCfg -Raw
+            $pattern = '(?s)("desktop_appearance"\s*:\s*\{.*?"accent"\s*:\s*")[^"]*(",\s*"color"\s*:\s*")[^"]*(")'
+            $new = [regex]::Replace($raw, $pattern, {
+                param($m)
+                $m.Groups[1].Value + 'clear' + $m.Groups[2].Value + '#00000000' + $m.Groups[3].Value
+            })
+            Set-Content -Path $tbCfg -Value $new -Encoding utf8 -NoNewline
+            Start-Process 'explorer.exe' -ArgumentList ("shell:AppsFolder\{0}!TranslucentTB" -f $pfn)
+            Write-Host 'TranslucentTB 已还原为完全透明'
+        }
+    }
+}
+
+# 4. 删除安装目录
+if (Test-Path $dst) {
+    Remove-Item $dst -Recurse -Force
+    Write-Host "已删除安装目录 $dst"
+}
+
+Write-Host ''
+Write-Host '卸载完成。Windows 的深色/浅色模式保持卸载时的样子，可在 设置 > 个性化 > 颜色 里改回。' -ForegroundColor Green

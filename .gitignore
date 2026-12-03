@@ -1,0 +1,7 @@
+config.json
+TaskbarText.log
+TaskbarText.pid
+*.log
+*.pid
+dist/
+*.zip
