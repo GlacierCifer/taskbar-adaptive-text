@@ -295,13 +295,55 @@ $sessHandler = [Microsoft.Win32.SessionEndingEventHandler]{
 
 # 开机先把 Styler 关掉：冷启动时它和 TranslucentTB 抢任务栏，会把任务栏搞成空白。
 # 等 explorer 稳定后再热启用（社区确认热启用是安全的）。
+$stylerWasOn = $false
+try {
+    $stylerWasOn = ((Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\windows-11-taskbar-styler' -Name Disabled -ErrorAction Stop).Disabled -eq 0)
+} catch { }
 Set-ClockModColor -DisableStyler | Out-Null
+
+# 自愈：上次是带样式冷启动（断电/强杀），任务栏可能已经空白 —— 重启 explorer 修复
+if ($stylerWasOn) {
+    Start-Sleep -Seconds 2
+    if (-not (Test-TaskbarClock)) {
+        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+        Start-Process 'explorer.exe'
+        Start-Sleep -Seconds 8
+        try {
+            $pfn = (Get-AppxPackage *TranslucentTB* | Select-Object -First 1).PackageFamilyName
+            if ($pfn) {
+                Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 1
+                Start-Process 'explorer.exe' -ArgumentList "shell:AppsFolder\$pfn!TranslucentTB"
+            }
+        } catch { }
+    }
+}
+# 等 explorer + TranslucentTB 稳定后热启用，启用后再验一次；失败就退回只控文字。
+function Start-StylerVerify {
+    $script:verifyTimer = New-Object System.Windows.Forms.Timer
+    $script:verifyTimer.Interval = 8000
+    $script:verifyTimer.Add_Tick({
+        $script:verifyTimer.Stop()
+        if (Test-TaskbarClock) { return }
+        # 任务栏又被搞空了：禁用 Styler、重启 explorer 修复，本次会话不再尝试
+        Set-ClockModColor -DisableStyler | Out-Null
+        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+        Start-Process 'explorer.exe'
+        $script:stylerReady = $false
+    })
+    $script:verifyTimer.Start()
+}
+
 $script:enableTimer = New-Object System.Windows.Forms.Timer
 $script:enableTimer.Interval = 25000
 $script:enableTimer.Add_Tick({
     $script:enableTimer.Stop()
+    if (-not (Test-TaskbarClock)) { Start-StylerVerify; return }
     $script:stylerReady = $true
     Invoke-Evaluate
+    Start-StylerVerify
 })
 $script:enableTimer.Start()
 

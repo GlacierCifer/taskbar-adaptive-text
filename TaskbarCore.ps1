@@ -405,6 +405,24 @@ function Get-TaskbarBandLuminance {
     }
 }
 
+function Test-TaskbarClock {
+    # 用 UI 自动化确认任务栏里还有时钟（任务栏被样式搞空时，这里会读不到）
+    try {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction SilentlyContinue
+        $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+        if ($tb -eq [IntPtr]::Zero) { return $false }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($tb)
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                             [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($e in $all) {
+            $n = $e.Current.Name
+            if ($n -and $n -match '\d{1,2}[:：]\d{2}') { return $true }
+        }
+        return $false
+    } catch {
+        return $true   # 检测失败时不要误触发修复
+    }
+}
 function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler) {
     # 以管理员身份拉起一次性助手去写 Windhawk 设置（HKLM 需要提权）
     $helper = Join-Path $Root 'TaskbarTextColor.ps1'
