@@ -187,13 +187,21 @@ function Invoke-Evaluate {
     if ($script:mode -eq 'auto') {
         Ensure-MotionBridge
         Ensure-WeBridge
-        $src = Get-TargetSource
-        if ($src -and $src.Kind -ne $script:lastKind) {
-            $script:lastKind = $src.Kind
-            $lum = Get-BandLuminance $src.Path
-            if ($null -ne $lum) {
-                $script:desiredText = 'black'
-                if ($lum -lt $Threshold) { $script:desiredText = 'white' }
+        # 首选：直接量"时钟/托盘背后"那片真实画面
+        $lum = Get-ClockBandLuminance
+        if ($null -ne $lum) {
+            $script:desiredText = 'black'
+            if ($lum -lt $Threshold) { $script:desiredText = 'white' }
+        } else {
+            # 抓不到画面（远程桌面/任务栏隐藏等）时回退到文件源
+            $src = Get-TargetSource
+            if ($src -and $src.Kind -ne $script:lastKind) {
+                $script:lastKind = $src.Kind
+                $flum = Get-BandLuminance $src.Path
+                if ($null -ne $flum) {
+                    $script:desiredText = 'black'
+                    if ($flum -lt $Threshold) { $script:desiredText = 'white' }
+                }
             }
         }
     } elseif ($script:mode -eq 'light') {

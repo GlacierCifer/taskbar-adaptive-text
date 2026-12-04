@@ -143,7 +143,7 @@ Windows 的深色/浅色模式会保持在卸载时的状态，可在 `设置 > 
 ## 原理（三句话）
 
 1. 改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`（0 = 深色/白字，1 = 浅色/黑字），再向所有顶层窗口广播 `WM_SETTINGCHANGE` + `ImmersiveColorSet`，shell 立刻重绘任务栏，**不用重启资源管理器**。
-2. 自适应：取当前壁纸底部 3% 的平均亮度，阈值 140 决定白/黑。取源顺序：**Wallpaper Engine 在跑** → 用它 `config.json` 里选中的壁纸项目内的 `preview` 缩略图；**MotionWallpaper 在跑** → 用它生成的封面帧；都没跑 → 读 Windows 壁纸文件。
+2. 自适应：直接抓「壁纸层窗口」（Progman 下的 WorkerW）的截图，取**任务栏右侧（时钟/托盘）背后**那块区域的平均亮度，阈值 140 决定白/黑。量的是文字底下真实的底色，不受窗口遮挡，也不依赖具体壁纸软件。抓不到画面时（任务栏自动隐藏、远程桌面等）回退到文件源：Wallpaper Engine 的 preview 缩略图 / MotionWallpaper 的封面帧 / 系统壁纸文件。
 3. 自定义底色：改写 TranslucentTB 的 `settings.json` 里 `desktop_appearance` 的 `accent` / `color`（格式是 `#RRGGBBAA`，alpha 在**末尾**），然后重启 TB 让它重新读配置——TB 没有 IPC 也没有 CLI，只在启动时读配置。
 
 ## 已知限制
@@ -151,7 +151,7 @@ Windows 的深色/浅色模式会保持在卸载时的状态，可在 `设置 > 
 - **文字只有白/黑两档**：Windows 没有对外接口，除非注入 explorer 改 XAML（不推荐，系统一更新就可能崩）。
 - 自动安装依赖网络；下载失败会退回到「打开商店页面」。
 - 视频壁纸用封面帧判断，播放中不会闪；换壁纸后即时生效（约 0.1 秒）。
-- Wallpaper Engine 的壁纸只能拿项目里的 `preview` 缩略图（通常 256×256 方形）当代理，scene 类型无法取真实帧，亮度判断可能有偏差。
+- 主路径是抓壁纸层截图，依赖任务栏存在且可见；任务栏自动隐藏或远程桌面时会回退到文件源（WE 的 preview 缩略图 / Motion 封面 / 系统壁纸），精度略降。
 - 壁纸底部明暗各半时，平均亮度会折中，可能判错一档。
 - 脚本未签名，首次运行可能被 SmartScreen / 安全软件提示。
 - 托盘图标可能被 Windows 折叠进 `^`，需要手动拖出来固定。
