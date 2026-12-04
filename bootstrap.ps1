@@ -30,7 +30,7 @@ Write-Host 'Downloading package...'
 $ok = $false
 foreach ($u in $urls) {
     try {
-        Invoke-WebRequest -Uri $u -OutFile $zip -TimeoutSec 120 -UseBasicParsing
+        Invoke-WebRequest -Uri $u -OutFile $zip -TimeoutSec 120 -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
         if ((Get-Item $zip).Length -gt 1000) { $ok = $true; break }
     } catch {
         Write-Host ("  mirror failed: {0}" -f $u)
