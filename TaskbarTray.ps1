@@ -161,6 +161,7 @@ Update-MenuState
 # ---------------------------------------------------------------- 事件驱动
 
 $script:motionBridge = $null
+$script:weBridge = $null
 
 function Sync-Config {
     # 面板改过设置就同步状态（面板已自行应用，这里只更新内部状态）
@@ -185,6 +186,7 @@ function Invoke-Evaluate {
     # 目标文字色：自适应跟随壁纸，其余模式固定
     if ($script:mode -eq 'auto') {
         Ensure-MotionBridge
+        Ensure-WeBridge
         $src = Get-TargetSource
         if ($src -and $src.Kind -ne $script:lastKind) {
             $script:lastKind = $src.Kind
@@ -218,6 +220,18 @@ function Ensure-MotionBridge {
         $script:motionBridge = New-Object FsBridge -ArgumentList @($cfgDir, 'runtime.json')
         $script:motionBridge.add_Changed({ Invoke-Evaluate })
     } catch { $script:motionBridge = $null }
+}
+
+function Ensure-WeBridge {
+    # 壁纸引擎应用壁纸时会重写自己的 config.json，没有系统事件，只能监听文件
+    if ($script:weBridge) { return }
+    $we = Get-WallpaperEngineInstall
+    if (-not $we) { return }
+    if (-not (Test-Path (Join-Path $we 'config.json'))) { return }
+    try {
+        $script:weBridge = New-Object FsBridge -ArgumentList @($we, 'config.json')
+        $script:weBridge.add_Changed({ Invoke-Evaluate })
+    } catch { $script:weBridge = $null }
 }
 
 # 1) 系统设置变化：壁纸（Desktop）与深浅色（General）都走这个事件
