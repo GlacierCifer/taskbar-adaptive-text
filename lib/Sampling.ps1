@@ -313,10 +313,6 @@ function Get-DesiredTextColor([string]$TextMode) {
     }
     if ($null -eq $lum) { return $null }   # 判不出来就别乱改
 
-    try {
-        Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ('  judge lum=' + [math]::Round($lum, 1))
-    } catch { }
-
     if ($lum -lt $Threshold) { return 'white' }
     return 'black'
 }

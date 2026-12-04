@@ -64,6 +64,12 @@ $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
 $script:desiredText = $null
+
+# 评估日志超过 512KB 就重开，避免无限增长
+try {
+    $evalLog = Join-Path $env:TEMP 'textcolor-eval.log'
+    if ((Test-Path $evalLog) -and ((Get-Item $evalLog).Length -gt 512KB)) { Remove-Item $evalLog -Force }
+} catch { }
 $script:lastHex = $null
 $script:clockMod = $false
 
@@ -281,6 +287,12 @@ function Sync-Config {
 function Invoke-Evaluate {
     Sync-Config
 
+    if ($script:textMode -eq 'auto') {
+        # 壁纸是 WE / MotionWallpaper 画的时候没有系统事件，只能监听它们的配置文件
+        Ensure-MotionBridge
+        Ensure-WeBridge
+    }
+
     # 文字颜色只走 lib/Sampling.ps1 的 Get-DesiredTextColor（面板/启动同一套判定）
     $desired = Get-DesiredTextColor $script:textMode
     if (-not $desired) { return }
@@ -489,4 +501,12 @@ $script:shellTimer.Add_Tick({
     } catch { }
 })
 $script:shellTimer.Start()
+# 兜底轮询：每 10 秒看一次（一次截图很便宜），防止漏事件导致颜色停在旧值
+$script:guardTimer = New-Object System.Windows.Forms.Timer
+$script:guardTimer.Interval = 10000
+$script:guardTimer.Add_Tick({
+    if ($script:textMode -eq 'auto') { Invoke-Evaluate }
+})
+$script:guardTimer.Start()
+
 [System.Windows.Forms.Application]::Run()
