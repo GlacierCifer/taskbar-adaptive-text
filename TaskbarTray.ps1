@@ -64,6 +64,8 @@ $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
 $script:desiredText = $null
+$script:lastHex = $null
+$script:clockMod = $false
 
 function Get-ModeLabel([string]$m) {
     $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
@@ -192,7 +194,8 @@ function Invoke-Evaluate {
         Ensure-MotionBridge
         Ensure-WeBridge
         # 首选：直接量"时钟/托盘背后"那片真实画面
-        $lum = Get-ClockBandLuminance
+        $lum = Get-TaskbarBandLuminance
+        if ($null -eq $lum) { $lum = Get-ClockBandLuminance }
         if ($null -ne $lum) {
             $script:desiredText = 'black'
             if ($lum -lt $Threshold) { $script:desiredText = 'white' }
@@ -216,7 +219,19 @@ function Invoke-Evaluate {
         $script:desiredText = 'white'
     }
 
-    # 外部改过系统深浅色就纠回来；值一致时 Set-TextMode 是空操作
+    if (-not $script:desiredText) { return }
+
+    # 装了 Windhawk 的时钟 mod：只写它的文字颜色，完全不碰系统深浅色
+    $script:clockMod = Test-ClockMod
+    if ($script:clockMod) {
+        $hex = '#FFFFFF'
+        if ($script:desiredText -eq 'black') { $hex = '#000000' }
+        $cur = (Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization\Settings' -Name 'TimeStyle.TextColor' -ErrorAction SilentlyContinue).'TimeStyle.TextColor'
+        if ($cur -ne $hex) { Set-ClockModColor $hex | Out-Null }
+        return
+    }
+
+    # 没有 mod 时退回老办法：切系统深浅色（会连带开始菜单）
     if ($script:desiredText) { Set-TextMode $script:desiredText }
 }
 

@@ -84,7 +84,7 @@ foreach ($name in @('TaskbarTray.ps1', 'TaskbarText.ps1')) {
 # 2. 复制脚本
 New-Item -ItemType Directory -Path $dst -Force | Out-Null
 foreach ($f in @('TaskbarCore.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1',
-                 'TaskbarTray.vbs', 'TaskbarPanel.vbs')) {
+                 'TaskbarTray.vbs', 'TaskbarPanel.vbs', 'TaskbarTextColor.ps1')) {
     $s = Join-Path $src $f
     if (Test-Path $s) { Copy-Item $s (Join-Path $dst $f) -Force }
 }

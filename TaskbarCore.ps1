@@ -362,6 +362,60 @@ function Get-ClockBandLuminance {
 
 # ------------------------------------------------ 应用模式
 
+function Test-ClockMod {
+    # Windhawk 的 Taskbar Clock Customization 是否已安装（装了就能独立控制时钟文字色）
+    return (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization\Settings')
+}
+
+function Get-TaskbarBandLuminance {
+    # 截任务栏那条，取"中位亮度"当文字背后的底色（避开图标行，用中位数抗干扰）
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $tr = New-Object DeskBandNative+WR
+    [DeskBandNative]::GetWindowRect($tb, [ref]$tr) | Out-Null
+    $w = $tr.Right - $tr.Left; $h = $tr.Bottom - $tr.Top
+    if ($w -lt 400 -or $h -lt 24) { return $null }
+
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try { $g.CopyFromScreen($tr.Left, $tr.Top, 0, 0, (New-Object System.Drawing.Size $w, $h)) }
+        finally { $g.Dispose() }
+
+        $vals = New-Object 'System.Collections.Generic.List[int]'
+        $y0 = [Math]::Max(3, [int]($h * 0.18))
+        $y1 = [Math]::Max($y0, [int]($h * 0.42))
+        for ($y = $y0; $y -le $y1; $y += 2) {
+            for ($x = 220; $x -lt ($w - 80); $x += 6) {
+                $c = $bmp.GetPixel($x, $y)
+                $vals.Add([int](0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B))
+            }
+        }
+        if ($vals.Count -eq 0) { return $null }
+        $arr = $vals.ToArray()
+        [Array]::Sort($arr)
+        return [double]$arr[[int]($arr.Length / 2)]
+    } catch {
+        return $null
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Set-ClockModColor([string]$Color) {
+    # 以管理员身份拉起一次性助手去写 Windhawk 设置（HKLM 需要提权）
+    $helper = Join-Path $Root 'TaskbarTextColor.ps1'
+    if (-not (Test-Path $helper)) { return $false }
+    try {
+        Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+            '-File', ('"' + $helper + '"'), '-Color', $Color
+        ) | Out-Null
+        return $true
+    } catch {
+        return $false
+    }
+}
 function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
     switch ($m) {
         'dark'   { Set-TbColor $null; Set-TextMode 'white' }
