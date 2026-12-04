@@ -10,7 +10,7 @@
 PowerShell 里执行这一行（装好本体 + 插件，全程不用点下一步）：
 
 ```powershell
-irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/GlacierCifer/taskbar-adaptive-text/main/bootstrap.ps1 | iex
 ```
 
 国内 jsDelivr 慢的话，换成镜像：
@@ -24,7 +24,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GlacierCifer/taskbar-ad
 ### 只有 cmd 窗口？也能装
 
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text/bootstrap.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/GlacierCifer/taskbar-adaptive-text/main/bootstrap.ps1 | iex"
 ```
 
 真会失败的只有两种情况：组策略/安全软件禁止执行脚本，或者系统被精简掉了 PowerShell。
