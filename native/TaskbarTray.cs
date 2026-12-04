@@ -43,10 +43,12 @@ static class P
         }
     }
 
-    public static string ConfigPath { get { return Root; } }
+    // 运行文件（颜色/底色）必须放在 DLL 固定读取的位置
+    public static readonly string RuntimeDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskbarAdaptiveText");
+
     public static readonly string ConfigFile = Path.Combine(Root, "config.json");
-    public static readonly string BgFile = Path.Combine(Root, "taskbar-bg.txt");
-    public static readonly string ColorFile = Path.Combine(Root, "tray-color.txt");
+    public static readonly string BgFile = Path.Combine(RuntimeDir, "taskbar-bg.txt");
+    public static readonly string ColorFile = Path.Combine(RuntimeDir, "tray-color.txt");
 
     public static string DllPath()
     {
@@ -611,7 +613,7 @@ static class Accent
         IntPtr res;
         Win32.SendMessageTimeout((IntPtr)0xffff, 0x001A, IntPtr.Zero, Marshal.StringToHGlobalUni("ImmersiveColorSet"), 2, 2000, out res);
         Win32.SendMessageTimeout((IntPtr)0xffff, 0x0320, (IntPtr)colorization, IntPtr.Zero, 2, 2000, out res);
-        Win32.SendMessageTimeout((IntPtr)0xffff, 0x031A, IntPtr.Zero, IntPtr.Zero, 2, 2000, out res);
+        // 暂不广播 WM_THEMECHANGED：EXPLORER 启动期间收到它可能触发 shell 崩溃
 
         lastRgb = rgb;
         P.Log("accent rgb=" + rgb.ToString("X6") + (fromScheme ? " (schemecolor)" : ""));
@@ -871,6 +873,8 @@ class TrayApp : ApplicationContext
         ni.Visible = true;
         ni.DoubleClick += (s, e) => { };
 
+        try { Directory.CreateDirectory(P.RuntimeDir); } catch { }
+
         // 首次运行落一份默认配置
         if (!File.Exists(P.ConfigFile)) cfg.Save();
 
@@ -1040,6 +1044,8 @@ class TrayApp : ApplicationContext
     }
 
     DateTime cfgStamp = DateTime.MinValue;
+    DateTime expectDllBy = DateTime.MinValue;
+    bool dllWarned = false;
 
     void RefreshAll(bool force)
     {
@@ -1064,6 +1070,7 @@ class TrayApp : ApplicationContext
             ApplyText();
             if (cfg.Accent == "follow") Accent.Update();
             EnsureInjected();
+            if (force) { expectDllBy = DateTime.Now.AddSeconds(6); dllWarned = false; }
             P.Log("text=" + cfg.Text + " bg=" + cfg.Bg);
         }
         catch (Exception ex)
@@ -1119,6 +1126,23 @@ class TrayApp : ApplicationContext
                 }
             }
             else injectFails = 0;
+
+            // DLL 工作线程没反应（日志不更新）时提示一次
+            if (!dllWarned && expectDllBy != DateTime.MinValue && DateTime.Now > expectDllBy)
+            {
+                dllWarned = true;
+                try
+                {
+                    string log = Path.Combine(Path.GetTempPath(), "taskbar-tray-colors.log");
+                    DateTime mtime = File.Exists(log) ? File.GetLastWriteTime(log) : DateTime.MinValue;
+                    if (mtime < expectDllBy.AddSeconds(-6))
+                    {
+                        ni.ShowBalloonTip(10000, "取色模块没响应",
+                            "文字/底色改了但任务栏没动。点「重新取色（强制刷新）」可以恢复。", ToolTipIcon.Warning);
+                    }
+                }
+                catch { }
+            }
         }
         catch { }
     }
