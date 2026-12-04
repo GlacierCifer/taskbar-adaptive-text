@@ -3,7 +3,10 @@
 # 由 TaskbarCore.ps1 dot-source 引入，不要单独运行。
 # ---------------------------------------------------------------
 
-$Persist = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$Persist  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$TrayModKey  = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-tray-colors'
+$ClockKey    = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization'
+$StyleKey    = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\windows-11-taskbar-styler'
 
 if (-not ('TbStyleNative' -as [type])) {
     Add-Type @"
@@ -29,7 +32,11 @@ function Set-TextMode([string]$mode) {          # 'white' | 'black'
 
 function Test-ClockMod {
     # Windhawk 的 Taskbar Clock Customization 是否已安装（装了就能独立控制时钟文字色）
-    return (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization\Settings')
+    if (-not (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization\Settings')) { return $false }
+    try {
+        $d = (Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization' -Name Disabled -ErrorAction Stop).Disabled
+        return ([int]$d -eq 0)
+    } catch { return $false }
 }
 
 function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler) {

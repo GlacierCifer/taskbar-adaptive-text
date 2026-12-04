@@ -33,11 +33,7 @@ function Apply-TextColor([string]$Desired, [string]$TrayDesired = '') {
     if ($trayHex -ne $clockHex) { $spec = $clockHex + ';' + $trayHex }
     Set-TrayColorFile $spec | Out-Null
 
-    $loaded = $false
-    if (Test-NativeColors) {
-        try { $loaded = [TaInjector]::IsLoaded([TaInjector]::ShellPid(), 'TaskbarColors.dll') } catch { }
-    }
-    if ($loaded -or (Test-TrayMod)) { return }
+    if ((Test-NativeLoaded) -or (Test-TrayMod)) { return }
     if (Test-ClockMod) {
         Set-ClockModColor $clockHex | Out-Null
         return

@@ -93,12 +93,22 @@ function Test-NativeColors {
     return ([bool]$NativeDll -and -not (Test-Path $NativeFailFile))
 }
 
+function Test-NativeLoaded {
+    # 自研 DLL 是否已经在 shell explorer 里（文件名带时间戳，用通配符）
+    if (-not (Test-NativeColors)) { return $false }
+    try {
+        $spid = [TaInjector]::ShellPid()
+        if ($spid -le 0) { return $false }
+        return [TaInjector]::IsLoaded($spid, 'TaskbarColors*.dll')
+    } catch { return $false }
+}
+
 function Install-NativeColors {
     # 把自研 DLL 注进当前的 shell explorer；已经注入过就跳过
     if (-not (Test-NativeColors)) { return $false }
     $spid = [TaInjector]::ShellPid()
     if ($spid -le 0) { return $false }
-    if ([TaInjector]::IsLoaded($spid, 'TaskbarColors*.dll')) { return $true }
+    if (Test-NativeLoaded) { return $true }
     $r = [TaInjector]::Inject($spid, $NativeDll)
     try { Add-Content (Join-Path $env:TEMP 'textcolor-helper.log') -Value ((Get-Date -Format 'HH:mm:ss') + " native inject pid=$spid -> $r") } catch { }
     return ($r -eq 'ok')

@@ -185,18 +185,24 @@ function Set-WindowsAccent([int]$Rgb) {
 }
 
 function Update-WallpaperAccent {
-    # 壁纸主色 -> 系统重点色；同一张壁纸只算一次。返回 0xRRGGBB 或 $null
+    # 壁纸主色 -> 系统重点色。
+    # 不做「同一张壁纸只算一次」的缓存（换壁纸时 source 标识可能不变），
+    # 而是每次重算，颜色和上次差得够多才写注册表，避免每 10 秒刷一次。
     $src = Get-TargetSource
     if (-not $src) { return $null }
-    if ($src.Kind -eq $script:lastAccentTag -and $null -ne $script:lastAccentRgb) {
-        return $script:lastAccentRgb
-    }
 
     $rgb = Get-WallpaperLayerColor
     if ($null -eq $rgb -and $src.Path -and (Test-Path $src.Path)) {
         $rgb = Get-ImageMainColor $src.Path
     }
     if ($null -eq $rgb) { return $null }
+
+    if ($null -ne $script:lastAccentRgb) {
+        $dr = [Math]::Abs((($rgb -shr 16) -band 0xFF) - (($script:lastAccentRgb -shr 16) -band 0xFF))
+        $dg = [Math]::Abs((($rgb -shr 8) -band 0xFF) - (($script:lastAccentRgb -shr 8) -band 0xFF))
+        $db = [Math]::Abs(($rgb -band 0xFF) - ($script:lastAccentRgb -band 0xFF))
+        if (($dr + $dg + $db) -lt 24) { return $script:lastAccentRgb }
+    }
 
     if (Set-WindowsAccent $rgb) {
         $script:lastAccentRgb = $rgb
