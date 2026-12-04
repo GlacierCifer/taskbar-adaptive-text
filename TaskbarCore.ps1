@@ -269,6 +269,97 @@ function Get-AutoTextMode {
     return $mode
 }
 
+# ------------------------------------------------ 时钟/托盘区域的实时亮度
+
+if (-not ('DeskBandNative' -as [type])) {
+    Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class DeskBandNative {
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out WR r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    public struct WR { public int Left, Top, Right, Bottom; }
+    public static string Cls(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+    public static IntPtr Find(string cls) {
+        IntPtr f = IntPtr.Zero;
+        EnumWindows((h, l) => { if (Cls(h) == cls) { f = h; return false; } return true; }, IntPtr.Zero);
+        return f;
+    }
+}
+"@
+}
+
+function Get-ClockBandLuminance {
+    # 抓"壁纸层窗口"（Progman 下的 WorkerW），取任务栏右侧（时钟/托盘）背后那条的平均亮度。
+    # 好处：不受窗口遮挡、不含桌面图标，量到的就是文字底下真实的底。
+    $pm = [DeskBandNative]::Find('Progman')
+    if ($pm -eq [IntPtr]::Zero) { return $null }
+    $layer = [IntPtr]::Zero
+    for ($c = [DeskBandNative]::GetWindow($pm, 5); $c -ne [IntPtr]::Zero; $c = [DeskBandNative]::GetWindow($c, 2)) {
+        if ([DeskBandNative]::Cls($c) -eq 'WorkerW') { $layer = $c; break }
+    }
+    if ($layer -eq [IntPtr]::Zero) { $layer = $pm }
+
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $tr = New-Object DeskBandNative+WR
+    [DeskBandNative]::GetWindowRect($tb, [ref]$tr) | Out-Null
+    if (($tr.Bottom - $tr.Top) -lt 20) { return $null }   # 任务栏自动隐藏时放弃
+
+    $lr = New-Object DeskBandNative+WR
+    [DeskBandNative]::GetWindowRect($layer, [ref]$lr) | Out-Null
+    $w = $lr.Right - $lr.Left; $h = $lr.Bottom - $lr.Top
+    if ($w -le 0 -or $h -le 0) { return $null }
+
+    $img = $null
+    try {
+        $img = New-Object System.Drawing.Bitmap $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($img)
+        $hdc = $g.GetHdc()
+        $ok = $false
+        try { $ok = [DeskBandNative]::PrintWindow($layer, $hdc, 2) }
+        finally { $g.ReleaseHdc($hdc); $g.Dispose() }
+        if (-not $ok) { return $null }
+
+        # 任务栏右侧 360px、上下各留边，避开任务栏自身的图标行
+        $x0 = [Math]::Max(1, ($tr.Right - $tr.Left) - 360)
+        $x1 = [Math]::Min($w - 2, ($tr.Right - $tr.Left) - 12)
+        $y0 = [Math]::Max(1, $tr.Top + 4)
+        $y1 = [Math]::Min($h - 2, $tr.Bottom - 6)
+        if ($x1 -le $x0 -or $y1 -le $y0) { return $null }
+
+        $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
+        $data = $img.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly,
+                              [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        try {
+            $stride = $data.Stride
+            $buf = New-Object byte[] ($stride * $h)
+            [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $buf.Length)
+            $sum = 0.0; $n = 0
+            for ($y = $y0; $y -le $y1; $y += 2) {
+                $row = $y * $stride
+                for ($x = $x0; $x -le $x1; $x += 4) {
+                    $i = $row + $x * 4
+                    $sum += 0.299 * $buf[$i + 2] + 0.587 * $buf[$i + 1] + 0.114 * $buf[$i]
+                    $n++
+                }
+            }
+            if ($n -eq 0) { return $null }
+            return $sum / $n
+        } finally { $img.UnlockBits($data) }
+    } catch {
+        return $null
+    } finally {
+        if ($img) { $img.Dispose() }
+    }
+}
+
 # ------------------------------------------------ 应用模式
 
 function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t) {
