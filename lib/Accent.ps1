@@ -180,6 +180,9 @@ function Set-WindowsAccent([int]$Rgb) {
             'ImmersiveColorSet', 2, 2000, [ref]$r2)
         [void][TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x0320, [IntPtr]$argb,
             [IntPtr]::Zero, 2, 2000, [ref]$r2)
+        # 关键：让开始菜单/外壳重读强调色（只广播前两条时 Start 不会刷新）
+        [void][TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x031A,
+            [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$r2)
         return $true
     } catch {
         return $false
@@ -225,7 +228,10 @@ function Update-WallpaperAccent {
     $src = Get-TargetSource
     if (-not $src) { return $null }
 
-    $rgb = Get-WallpaperLayerColor
+    # 1) 壁纸自带的配色（和壁纸引擎一致）2) 屏幕壁纸层主色 3) 壁纸文件主色
+    $rgb = Get-WallpaperSchemeColor $src.Path
+    $fromScheme = $null -ne $rgb
+    if ($null -eq $rgb) { $rgb = Get-WallpaperLayerColor }
     if ($null -eq $rgb -and $src.Path -and (Test-Path $src.Path)) {
         $rgb = Get-ImageMainColor $src.Path
     }
