@@ -80,6 +80,7 @@ foreach ($name in @('TaskbarTray.ps1', 'TaskbarText.ps1')) {
         Where-Object { $_.CommandLine -like "*$name*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
+Get-Process TaskbarTray -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # 2. 复制脚本
 New-Item -ItemType Directory -Path $dst -Force | Out-Null
@@ -93,6 +94,15 @@ $libDst = Join-Path $dst 'lib'
 New-Item -ItemType Directory -Path $libDst -Force | Out-Null
 Get-ChildItem (Join-Path $src 'lib') -Filter '*.ps1' -ErrorAction SilentlyContinue |
     ForEach-Object { Copy-Item $_.FullName (Join-Path $libDst $_.Name) -Force }
+
+# 托盘主程序（C# 编译版；缺失时退回 PowerShell 版 TaskbarTray.ps1）
+$trayExe = Join-Path $src 'native\TaskbarTray.exe'
+if (Test-Path $trayExe) {
+    Copy-Item $trayExe (Join-Path $dst 'TaskbarTray.exe') -Force
+} else {
+    Write-Host '  ! 包内缺少 native\TaskbarTray.exe，将退回 PowerShell 托盘。' -ForegroundColor Yellow
+}
+if (Test-Path (Join-Path $src 'app.ico')) { Copy-Item (Join-Path $src 'app.ico') (Join-Path $dst 'app.ico') -Force }
 
 
 # 2b. 自研取色 DLL（不依赖 Windhawk）：装 DLL + 一次管理员准备
@@ -154,8 +164,8 @@ foreach ($old in @('TaskbarStyleRestore.lnk', 'TaskbarStyleTray.lnk')) {
 
 $lnkBoot = Join-Path $startup 'TaskbarStyleTray.lnk'
 $sc = $ws.CreateShortcut($lnkBoot)
-$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$sc.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
+$sc.TargetPath = (Join-Path $dst 'TaskbarTray.exe')
+$sc.Arguments = ''
 $sc.WorkingDirectory = $dst
 $sc.Description = '任务栏外观——托盘入口'
 if ($iconLoc) { $sc.IconLocation = $iconLoc }
@@ -165,15 +175,15 @@ $sc.Save()
 $programs = [Environment]::GetFolderPath('Programs')
 $lnkStart = Join-Path $programs '任务栏外观.lnk'
 $sc3 = $ws.CreateShortcut($lnkStart)
-$sc3.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$sc3.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
+$sc3.TargetPath = (Join-Path $dst 'TaskbarTray.exe')
+$sc3.Arguments = ''
 $sc3.WorkingDirectory = $dst
 $sc3.Description = '任务栏外观'
 if ($iconLoc) { $sc3.IconLocation = $iconLoc }
 $sc3.Save()
 
 # 5. 启动托盘（单进程，自带自适应定时器）
-Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $dst 'TaskbarTray.vbs') + '"')
+Start-Process (Join-Path $dst 'TaskbarTray.exe')
 Start-Sleep -Seconds 4
 
 Write-Host ''

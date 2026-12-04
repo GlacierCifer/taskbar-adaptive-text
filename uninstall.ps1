@@ -12,6 +12,7 @@ Write-Host '任务栏文字自适应 —— 卸载'
 Write-Host ''
 
 # 1. 停托盘与监听
+Get-Process TaskbarTray -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($name in @('TaskbarText.ps1', 'TaskbarTray.ps1')) {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like "*$name*" } |
