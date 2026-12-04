@@ -165,7 +165,7 @@ function Restart-Taskbar {
     Start-Sleep -Seconds 6
     $null = Install-NativeColors
     Start-Sleep -Seconds 2
-    Invoke-Evaluate
+    Invoke-Evaluate -Force
 }
 
 # ---------------------------------------------------------------- 托盘
@@ -308,8 +308,9 @@ function Sync-Config {
     }
 }
 
-function Invoke-Evaluate {
+function Invoke-Evaluate([switch]$Force) {
     Sync-Config
+    if ($Force) { $script:lastProbe = $null }
 
     if ($script:textMode -eq 'auto') {
         # 壁纸是 WE / MotionWallpaper 画的时候没有系统事件，只能监听它们的配置文件
@@ -363,7 +364,7 @@ function Ensure-MotionBridge {
     if (-not (Test-Path $cfgDir)) { return }
     try {
         $script:motionBridge = New-Object FsBridge -ArgumentList @($cfgDir, 'runtime.json')
-        $script:motionBridge.add_Changed({ Invoke-Evaluate })
+        $script:motionBridge.add_Changed({ Invoke-Evaluate -Force })
     } catch { $script:motionBridge = $null }
 }
 
@@ -375,7 +376,7 @@ function Ensure-WeBridge {
     if (-not (Test-Path (Join-Path $we 'config.json'))) { return }
     try {
         $script:weBridge = New-Object FsBridge -ArgumentList @($we, 'config.json')
-        $script:weBridge.add_Changed({ Invoke-Evaluate })
+        $script:weBridge.add_Changed({ Invoke-Evaluate -Force })
     } catch { $script:weBridge = $null }
 }
 
@@ -394,7 +395,7 @@ $upHandler = [Microsoft.Win32.UserPreferenceChangedEventHandler]{
 
 # 2) 面板改了 config.json
 $cfgBridge = New-Object FsBridge -ArgumentList @($Root, 'config.json')
-$cfgBridge.add_Changed({ Invoke-Evaluate })
+$cfgBridge.add_Changed({ Invoke-Evaluate -Force })
 
 # 3) 启动先算一次
 Invoke-Evaluate
@@ -492,7 +493,7 @@ $script:shellTimer.Add_Tick({
 
     if (-not $prevStart) {
         Install-NativeColors | Out-Null
-        Invoke-Evaluate
+        Invoke-Evaluate -Force
         return
     }
 
@@ -501,7 +502,7 @@ $script:shellTimer.Add_Tick({
         Write-WdLog "shell restarted normally, re-injecting"
         Install-NativeColors | Out-Null
         Start-Sleep -Milliseconds 800
-        Invoke-Evaluate
+        Invoke-Evaluate -Force
         return
     }
 
@@ -519,7 +520,7 @@ $script:shellTimer.Add_Tick({
         Write-WdLog "fast restart without a crash record, re-injecting"
         Install-NativeColors | Out-Null
         Start-Sleep -Milliseconds 800
-        Invoke-Evaluate
+        Invoke-Evaluate -Force
         return
     }
 
