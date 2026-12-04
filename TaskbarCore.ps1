@@ -150,7 +150,69 @@ function Get-MediaFolder([string]$appPath, [string]$mediaId) {
     return $null
 }
 
+function Get-WallpaperEngineInstall {
+    # 壁纸引擎：优先从运行中的进程定位，其次扫 Steam 库
+    $p = Get-Process 'wallpaper32', 'wallpaper64', 'wallpaper_engine' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($p -and $p.Path) {
+        $d = Split-Path $p.Path -Parent
+        if (Test-Path (Join-Path $d 'config.json')) { return $d }
+    }
+    $steamRoots = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Steam'),
+        (Join-Path $env:ProgramFiles 'Steam'),
+        'D:\Steam', 'C:\Steam'
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    foreach ($s in $steamRoots) {
+        $vdf = Join-Path $s 'steamapps\libraryfolders.vdf'
+        if (-not (Test-Path $vdf)) { continue }
+        foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) {
+            $lib = $m.Groups[1].Value -replace '\\\\', '\'
+            $we = Join-Path $lib 'steamapps\common\wallpaper_engine'
+            if (Test-Path (Join-Path $we 'config.json')) { return $we }
+        }
+    }
+    return $null
+}
+
+function Get-WallpaperEngineSource {
+    $we = Get-WallpaperEngineInstall
+    if (-not $we) { return $null }
+    $cfg = Join-Path $we 'config.json'
+    if (-not (Test-Path $cfg)) { return $null }
+    try { $j = Get-Content $cfg -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+
+    $prof = $null
+    foreach ($prop in $j.PSObject.Properties) {
+        if ($prop.Name -eq '?installdirectory') { continue }
+        $v = $prop.Value
+        if ($v -and $v.general -and $v.general.wallpaperconfig -and $v.general.wallpaperconfig.selectedwallpapers) {
+            $prof = $v; break
+        }
+    }
+    if (-not $prof) { return $null }
+
+    $sel = $prof.general.wallpaperconfig.selectedwallpapers
+    $keys = @($sel.PSObject.Properties.Name)
+    if ($keys.Count -eq 0) { return $null }
+    $mon = if ($keys -contains 'Monitor0') { 'Monitor0' } else { $keys[0] }
+    $file = $sel.$mon.file
+    if (-not $file) { return $null }
+
+    $dir = Split-Path ($file -replace '/', '\') -Parent
+    foreach ($n in 'preview.jpg', 'preview.png', 'preview.gif', 'preview.webp') {
+        $p = Join-Path $dir $n
+        if (Test-Path $p) { return @{ Kind = ('we:' + $file); Path = $p } }
+    }
+    return $null
+}
+
 function Get-TargetSource {
+    # 壁纸引擎在跑就优先用它（它自己画壁纸层，不经过系统壁纸）
+    if (Get-Process 'wallpaper32', 'wallpaper64', 'wallpaper_engine' -ErrorAction SilentlyContinue) {
+        $we = Get-WallpaperEngineSource
+        if ($we) { return $we }
+    }
     $app = Get-MotionAppPath
     if ($app) {
         $id = Get-ActiveMediaId $app
