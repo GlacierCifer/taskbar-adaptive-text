@@ -66,6 +66,7 @@ $script:enforce  = [bool]$cfg.enforce
 $script:desiredText = $null
 $script:lastHex = $null
 $script:clockMod = $false
+$script:stylerReady = $false
 
 function Get-ModeLabel([string]$m) {
     $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
@@ -227,7 +228,11 @@ function Invoke-Evaluate {
         $hex = '#FFFFFF'
         if ($script:desiredText -eq 'black') { $hex = '#000000' }
         # 引擎会把外部写入“吃掉”，所以不做去重，事件来了就重写一遍
-        Set-ClockModColor $hex | Out-Null
+        if ($script:stylerReady) {
+            Set-ClockModColor $hex | Out-Null
+        } else {
+            Set-ClockModColor $hex -ClockOnly | Out-Null
+        }
         return
     }
 
@@ -280,5 +285,24 @@ $cfgBridge.add_Changed({ Invoke-Evaluate })
 
 # 3) 启动先算一次
 Invoke-Evaluate
+
+# 关机/注销前把 Styler 关掉，避免下次冷启动带着样式启动而把任务栏搞空
+$sessHandler = [Microsoft.Win32.SessionEndingEventHandler]{
+    param($sender, $e)
+    Set-ClockModColor -DisableStyler | Out-Null
+}
+[Microsoft.Win32.SystemEvents]::add_SessionEnding($sessHandler)
+
+# 开机先把 Styler 关掉：冷启动时它和 TranslucentTB 抢任务栏，会把任务栏搞成空白。
+# 等 explorer 稳定后再热启用（社区确认热启用是安全的）。
+Set-ClockModColor -DisableStyler | Out-Null
+$script:enableTimer = New-Object System.Windows.Forms.Timer
+$script:enableTimer.Interval = 25000
+$script:enableTimer.Add_Tick({
+    $script:enableTimer.Stop()
+    $script:stylerReady = $true
+    Invoke-Evaluate
+})
+$script:enableTimer.Start()
 
 [System.Windows.Forms.Application]::Run()

@@ -405,15 +405,17 @@ function Get-TaskbarBandLuminance {
     }
 }
 
-function Set-ClockModColor([string]$Color) {
+function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler) {
     # 以管理员身份拉起一次性助手去写 Windhawk 设置（HKLM 需要提权）
     $helper = Join-Path $Root 'TaskbarTextColor.ps1'
     if (-not (Test-Path $helper)) { return $false }
+    $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+              '-File', ('"' + $helper + '"'))
+    if ($Color) { $args += @('-Color', $Color) }
+    if ($ClockOnly) { $args += '-ClockOnly' }
+    if ($DisableStyler) { $args += '-DisableStyler' }
     try {
-        Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-            '-File', ('"' + $helper + '"'), '-Color', $Color
-        ) | Out-Null
+        Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $args | Out-Null
         return $true
     } catch {
         return $false
