@@ -184,6 +184,38 @@ function Set-WindowsAccent([int]$Rgb) {
     }
 }
 
+function Get-WallpaperSchemeColor([string]$Path) {
+    # 壁纸引擎（WE）的重点色来源：壁纸项目里作者定义的 schemecolor（0..1 的 RGB 浮点）
+    # 位置：<壁纸目录>\project.json 的 general.properties.schemecolor.value
+    if (-not $Path) { return $null }
+    $dir = Split-Path -Parent $Path
+    for ($i = 0; $i -lt 3 -and $dir; $i++) {
+        $pj = Join-Path $dir 'project.json'
+        if (Test-Path $pj) {
+            try {
+                $j = Get-Content $pj -Raw | ConvertFrom-Json
+                $sc = $j.general.properties.schemecolor
+                if ($sc -and $sc.value) {
+                    $parts = ([string]$sc.value) -split '\s+'
+                    if ($parts.Count -ge 3) {
+                        $r = [int][Math]::Round([double]$parts[0] * 255)
+                        $g = [int][Math]::Round([double]$parts[1] * 255)
+                        $b = [int][Math]::Round([double]$parts[2] * 255)
+                        $r = [Math]::Max(0, [Math]::Min(255, $r))
+                        $g = [Math]::Max(0, [Math]::Min(255, $g))
+                        $b = [Math]::Max(0, [Math]::Min(255, $b))
+                        if (($r + $g + $b) -gt 12) {
+                            return ([int]$r * 65536 + [int]$g * 256 + [int]$b)
+                        }
+                    }
+                }
+            } catch { }
+        }
+        $dir = Split-Path -Parent $dir
+    }
+    return $null
+}
+
 function Update-WallpaperAccent {
     # 壁纸主色 -> 系统重点色。
     # 不做「同一张壁纸只算一次」的缓存（换壁纸时 source 标识可能不变），
@@ -208,7 +240,7 @@ function Update-WallpaperAccent {
         $script:lastAccentRgb = $rgb
         $script:lastAccentTag = $src.Kind
         try {
-            Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ('  accent rgb={0:X6} from {1}' -f $rgb, $src.Kind)
+            Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ('  accent rgb={0:X6} from {1}{2}' -f $rgb, $src.Kind, $(if ($fromScheme) { ' (schemecolor)' } else { '' }))
         } catch { }
         return $rgb
     }
