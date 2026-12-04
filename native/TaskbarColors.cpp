@@ -1,6 +1,7 @@
 #include <initguid.h>
 #include <windows.h>
 #include <ocidl.h>
+#include <robuffer.h>
 #include <unknwn.h>
 #include <xamlom.h>
 
@@ -8,13 +9,18 @@
 
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.h>
 
 #include <atomic>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 using namespace winrt;
@@ -101,7 +107,9 @@ static std::atomic<uint32_t> g_trayRgb{kNothingToDo};
 static std::atomic<bool> g_dirty{false};
 static std::atomic<InstanceHandle> g_frameHandle{0};
 static std::atomic<InstanceHandle> g_backgroundHandle{0};
-static std::atomic<int> g_bgMode{0};        // 0=none/原版, 1=solid, 2=acrylic, 3=blur
+static std::atomic<int> g_bgMode{0};
+static SRWLOCK g_bgPathLock = SRWLOCK_INIT;
+static std::wstring g_bgImagePath;        // 0=none/原版, 1=solid, 2=acrylic, 3=blur
 static std::atomic<uint32_t> g_bgArgb{0};
 static bool g_bgPainted = false;
 static wf::IInspectable g_origFill{nullptr};
@@ -649,8 +657,9 @@ static void InjectTap(PVOID) {
 }
 
 struct BgSpec {
-    int mode = 0;   // 0=none/原版, 1=solid, 2=acrylic, 3=blur
+    int mode = 0;   // 0=none/原版, 1=solid, 2=acrylic, 3=blur, 4=image
     uint32_t argb = 0;
+    std::wstring imagePath;
 };
 
 static bool ParseHex8(std::string const& text, size_t hash, uint32_t& out) {
@@ -703,6 +712,17 @@ static BgSpec ReadBackgroundSpec() {
     if (text == "clear") {
         spec.mode = 1;
         spec.argb = 0x00000000;
+        return spec;
+    }
+    if (text.rfind("image:", 0) == 0) {
+        std::string p = text.substr(6);
+        int len = MultiByteToWideChar(CP_UTF8, 0, p.c_str(), (int)p.size(), nullptr, 0);
+        if (len > 0) {
+            std::wstring w((size_t)len, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, p.c_str(), (int)p.size(), &w[0], len);
+            spec.mode = 4;
+            spec.imagePath = w;
+        }
         return spec;
     }
     if (text.rfind("acrylic:", 0) == 0 || text.rfind("blur:", 0) == 0) {
@@ -776,6 +796,101 @@ static Media::Brush MakeBackgroundBrush() {
     return Media::SolidColorBrush{color};
 }
 
+static std::string ReadRawBytes(std::wstring const& path) {
+    int u8len = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), (int)path.size(), nullptr, 0, nullptr, nullptr);
+    std::string u8path((size_t)(u8len > 0 ? u8len : 0), '\0');
+    if (u8len > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, path.c_str(), (int)path.size(), &u8path[0], u8len, nullptr, nullptr);
+    }
+    std::ifstream in(u8path, std::ios::binary);
+    if (!in) {
+        return {};
+    }
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// 往任务栏背景层插一张 Image：Rectangle.Fill 换图片刷会被任务栏合成覆盖，真正的元素可以渲染
+static void EnsureBackgroundImage(Shapes::Rectangle const& rect, bool restore) {
+    try {
+        auto parent = Media::VisualTreeHelper::GetParent(rect);
+        auto panel = parent.try_as<Controls::Panel>();
+        if (!panel) {
+            return;
+        }
+        const wchar_t* tag = L"TaskbarAdaptiveBlur";
+        Controls::Image existing{nullptr};
+        for (auto const& child : panel.Children()) {
+            auto img = child.try_as<Controls::Image>();
+            if (img && img.Name() == tag) {
+                existing = img;
+                break;
+            }
+        }
+
+        if (restore) {
+            if (existing) {
+                uint32_t index = 0;
+                if (panel.Children().IndexOf(existing, index)) {
+                    panel.Children().RemoveAt(index);
+                }
+            }
+            return;
+        }
+
+        if (existing) {
+            return;
+        }
+
+        std::wstring path;
+        {
+            AcquireSRWLockShared(&g_bgPathLock);
+            path = g_bgImagePath;
+            ReleaseSRWLockShared(&g_bgPathLock);
+        }
+        if (path.empty()) {
+            return;
+        }
+
+        std::string raw = ReadRawBytes(path);
+        if (raw.size() < 8) {
+            Log(L"# blur raw missing");
+            return;
+        }
+        int w = 0, h = 0;
+        memcpy(&w, raw.data(), 4);
+        memcpy(&h, raw.data() + 4, 4);
+        if (w <= 0 || h <= 0 || w > 16384 || h > 2048) {
+            Log(L"# blur raw bad size %dx%d", w, h);
+            return;
+        }
+        size_t need = (size_t)w * (size_t)h * 4;
+        if (raw.size() < 8 + need) {
+            return;
+        }
+
+        Media::Imaging::WriteableBitmap wb(w, h);
+        auto buffer = wb.PixelBuffer();
+        auto access = buffer.as<::Windows::Storage::Streams::IBufferByteAccess>();
+        uint8_t* dest = nullptr;
+        if (FAILED(access->Buffer(&dest)) || dest == nullptr) {
+            Log(L"# blur pixel buffer failed");
+            return;
+        }
+        memcpy(dest, raw.data() + 8, need);
+
+        Controls::Image image;
+        image.Name(tag);
+        image.Source(wb);
+        image.Stretch(Media::Stretch::Fill);
+        image.HorizontalAlignment(HorizontalAlignment::Stretch);
+        image.VerticalAlignment(VerticalAlignment::Stretch);
+        image.IsHitTestVisible(false);
+        panel.Children().InsertAt(0, image);
+        Log(L"# blur image inserted %dx%d", w, h);
+    } catch (...) {
+        Log(L"# blur image insert failed");
+    }
+}
 static void PaintBackground(DependencyObject const& node, bool restore, int& painted) {
     winrt::hstring cls;
     try {
@@ -796,11 +911,27 @@ static void PaintBackground(DependencyObject const& node, bool restore, int& pai
                     if (orig) {
                         rect.Fill(orig.try_as<Media::Brush>());
                     }
+                    if (isFill) {
+                        EnsureBackgroundImage(rect, true);
+                    }
                 } else {
                     if (!orig) {
                         orig = rect.Fill();
                     }
-                    rect.Fill(MakeBackgroundBrush());
+                    if (isFill && g_bgMode.load() == 4) {
+                        wui::Color clear;
+                        clear.A = 0;
+                        clear.R = 0;
+                        clear.G = 0;
+                        clear.B = 0;
+                        rect.Fill(Media::SolidColorBrush{clear});
+                        EnsureBackgroundImage(rect, false);
+                    } else {
+                        rect.Fill(MakeBackgroundBrush());
+                        if (isFill) {
+                            EnsureBackgroundImage(rect, true);
+                        }
+                    }
                     painted++;
                 }
             }
@@ -1022,7 +1153,12 @@ static DWORD WINAPI WorkerThread(LPVOID) {
         BgSpec spec = ReadBackgroundSpec();
         g_bgMode.store(spec.mode);
         g_bgArgb.store(spec.argb);
-    }    Log(L"# injecting, age=%llu", ProcessAgeSeconds());
+        AcquireSRWLockExclusive(&g_bgPathLock);
+        g_bgImagePath = spec.imagePath;
+        ReleaseSRWLockExclusive(&g_bgPathLock);
+    }
+
+    Log(L"# injecting, age=%llu", ProcessAgeSeconds());
     if (!RunFromWindowThread(tray, InjectTap, nullptr)) {
         Log(L"# RunFromWindowThread failed");
         return 0;
@@ -1056,7 +1192,14 @@ static DWORD WINAPI WorkerThread(LPVOID) {
         }
 
         BgSpec spec = ReadBackgroundSpec();
-        if (spec.mode != g_bgMode.load() || spec.argb != g_bgArgb.load()) {
+        bool bgChanged = (spec.mode != g_bgMode.load() || spec.argb != g_bgArgb.load());
+        AcquireSRWLockExclusive(&g_bgPathLock);
+        if (g_bgImagePath != spec.imagePath) {
+            g_bgImagePath = spec.imagePath;
+            bgChanged = true;
+        }
+        ReleaseSRWLockExclusive(&g_bgPathLock);
+        if (bgChanged) {
             g_bgMode.store(spec.mode);
             g_bgArgb.store(spec.argb);
             g_dirty.store(true);

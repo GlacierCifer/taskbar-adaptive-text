@@ -1035,14 +1035,153 @@ class TrayApp : ApplicationContext
         catch { }
     }
 
+    static string BuildBlurRaw(int w, int h, Color? tint, double tintAlpha)
+    {
+        try
+        {
+            IntPtr progman = Win32.FindWindow("Progman", null);
+            if (progman == IntPtr.Zero) return null;
+            IntPtr layer = IntPtr.Zero;
+            for (IntPtr c = Win32.GetWindow(progman, Win32.GW_CHILD); c != IntPtr.Zero; c = Win32.GetWindow(c, Win32.GW_HWNDNEXT))
+            {
+                if (Win32.ClassOf(c) == "WorkerW") { layer = c; break; }
+            }
+            if (layer == IntPtr.Zero) layer = progman;
+
+            Win32.RECT lr;
+            if (!Win32.GetWindowRect(layer, out lr)) return null;
+            int lw = lr.Right - lr.Left, lh = lr.Bottom - lr.Top;
+            if (lw < 200 || lh < 200) return null;
+
+            IntPtr tray = Win32.FindWindow("Shell_TrayWnd", null);
+            Win32.RECT tr;
+            if (tray == IntPtr.Zero || !Win32.GetWindowRect(tray, out tr)) return null;
+            int tw = tr.Right - tr.Left, th = tr.Bottom - tr.Top;
+            if (tw < 100 || th < 10) return null;
+
+            using (var full = new Bitmap(lw, lh))
+            {
+                using (var g = Graphics.FromImage(full))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    bool ok;
+                    try { ok = Win32.PrintWindow(layer, hdc, 2); }
+                    finally { g.ReleaseHdc(hdc); }
+                    if (!ok) return null;
+                }
+
+                int sx = Math.Max(0, tr.Left - lr.Left), sy = Math.Max(0, tr.Top - lr.Top);
+                int cw = Math.Min(tw, full.Width - sx), ch = Math.Min(th, full.Height - sy);
+                if (cw < 10 || ch < 4) return null;
+                using (var crop = new Bitmap(cw, ch))
+                {
+                    using (var g = Graphics.FromImage(crop))
+                        g.DrawImage(full, new Rectangle(0, 0, cw, ch), new Rectangle(sx, sy, cw, ch), GraphicsUnit.Pixel);
+
+                    int sw = Math.Max(4, cw / 8), sh = Math.Max(2, ch / 8);
+                    using (var small = new Bitmap(sw, sh))
+                    {
+                        using (var g = Graphics.FromImage(small))
+                        {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                            g.DrawImage(crop, new Rectangle(0, 0, sw, sh));
+                        }
+                        BoxBlur(small, 2);
+                        using (var big = new Bitmap(cw, ch))
+                        {
+                            using (var g = Graphics.FromImage(big))
+                            {
+                                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                                g.DrawImage(small, new Rectangle(0, 0, big.Width, big.Height));
+                            }
+                            string tag = (tint.HasValue ? string.Format("{0:X2}{1:X2}{2:X2}A{3}", tint.Value.R, tint.Value.G, tint.Value.B, (int)(tintAlpha * 100)) : "none");
+                            string path = Path.Combine(Path.GetTempPath(), "tba-blur-" + tag + ".raw");
+                            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+                            using (var bw = new BinaryWriter(fs))
+                            {
+                                bw.Write(big.Width);
+                                bw.Write(big.Height);
+                                for (int y = 0; y < big.Height; y++)
+                                    for (int x = 0; x < big.Width; x++)
+                                    {
+                                        Color c = big.GetPixel(x, y);
+                                        if (tint.HasValue)
+                                        {
+                                            Color tcol = tint.Value;
+                                            double a = Math.Max(0, Math.Min(1, tintAlpha));
+                                            c = Color.FromArgb(
+                                                (int)(c.R * (1 - a) + tcol.R * a),
+                                                (int)(c.G * (1 - a) + tcol.G * a),
+                                                (int)(c.B * (1 - a) + tcol.B * a));
+                                        }
+                                        bw.Write(c.B); bw.Write(c.G); bw.Write(c.R); bw.Write((byte)255);
+                                    }
+                            }
+                            return path;
+                        }
+                    }
+                }
+            }
+        }
+        catch { return null; }
+    }
+
+    static void BoxBlur(Bitmap bmp, int radius)
+    {
+        int w = bmp.Width, h = bmp.Height;
+        var src = new Color[w, h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) src[x, y] = bmp.GetPixel(x, y);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    int r = 0, g = 0, b = 0, n = 0;
+                    for (int dy = -radius; dy <= radius; dy++)
+                    {
+                        int yy = y + dy; if (yy < 0 || yy >= h) continue;
+                        for (int dx = -radius; dx <= radius; dx++)
+                        {
+                            int xx = x + dx; if (xx < 0 || xx >= w) continue;
+                            Color c = src[xx, yy]; r += c.R; g += c.G; b += c.B; n++;
+                        }
+                    }
+                    bmp.SetPixel(x, y, Color.FromArgb(r / n, g / n, b / n));
+                }
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) src[x, y] = bmp.GetPixel(x, y);
+        }
+    }
     string BgSpec()
     {
         switch (cfg.Bg)
         {
             case "normal": return "normal";
             case "clear": return "clear";
-            case "blur": return "blur:" + AlphaHex();
-            case "acrylic": return "acrylic:" + AlphaHex();
+            case "blur":
+                {
+                    Win32.RECT tr;
+                    IntPtr tray = Win32.FindWindow("Shell_TrayWnd", null);
+                    if (tray != IntPtr.Zero && Win32.GetWindowRect(tray, out tr))
+                    {
+                        string img = BuildBlurRaw(tr.Right - tr.Left, tr.Bottom - tr.Top, null, 0);
+                        if (img != null) return "image:" + img;
+                    }
+                    return "clear";
+                }
+            case "acrylic":
+                {
+                    Win32.RECT tr;
+                    IntPtr tray = Win32.FindWindow("Shell_TrayWnd", null);
+                    if (tray != IntPtr.Zero && Win32.GetWindowRect(tray, out tr))
+                    {
+                        Color tint;
+                        try { tint = ColorTranslator.FromHtml(cfg.Color); }
+                        catch { tint = Color.FromArgb(30, 58, 95); }
+                        string img = BuildBlurRaw(tr.Right - tr.Left, tr.Bottom - tr.Top, tint, cfg.Alpha / 100.0 * 0.85);
+                        if (img != null) return "image:" + img;
+                    }
+                    return "clear";
+                }
             default: return cfg.Color.ToUpper() + AlphaHex();
         }
     }
