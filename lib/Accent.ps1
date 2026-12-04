@@ -2,10 +2,10 @@
 # lib/Accent.ps1 - 重点色跟随壁纸（模仿 Wallpaper Engine 的做法）
 #
 # 流程：取壁纸主色 -> 写 Windows 重点色注册表 -> 广播重绘
-#   HKCU\Software\Microsoft\Windows\DWM\AccentColor            （ABGR，0xAABBGGRR）
+#   HKCU\Software\Microsoft\Windows\DWM\AccentColor            （ARGB，0xAARRGGBB）
 #   HKCU\Software\Microsoft\Windows\DWM\ColorizationColor     （ARGB，0xC4RRGGBB）
 #   HKCU\Software\Microsoft\Windows\DWM\ColorizationAfterglow （同上）
-#   HKCU\...\Explorer\Accent\AccentColorMenu / StartColorMenu （ABGR）
+#   HKCU\...\Explorer\Accent\AccentColorMenu / StartColorMenu （ARGB）
 #   HKCU\...\Explorer\Accent\AccentPalette                    （8 段色板，BGRA）
 #
 # 取色优先用「屏幕上的壁纸层」（WorkerW 窗口，WE / 动态壁纸 / 静态壁纸都一样），
@@ -144,14 +144,15 @@ function New-AccentPalette([int]$Rgb) {
     $factors = @(1.0, 0.82, 0.70, 0.58, 0.46, 0.34, 0.22)
     $bytes = New-Object System.Collections.Generic.List[byte]
     foreach ($f in $factors) {
-        $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * $f)))
-        $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * $f)))
+        # 色板每组 4 字节是 R,G,B,A（写反了会变成另一个颜色）
         $bytes.Add([byte][Math]::Min(255, [Math]::Round($r * $f)))
+        $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * $f)))
+        $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * $f)))
         $bytes.Add([byte]255)
     }
-    $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * 1.15)))
-    $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * 1.15)))
     $bytes.Add([byte][Math]::Min(255, [Math]::Round($r * 1.15)))
+    $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * 1.15)))
+    $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * 1.15)))
     $bytes.Add([byte]0)
     return $bytes.ToArray()
 }
@@ -162,15 +163,16 @@ function Set-WindowsAccent([int]$Rgb) {
         $g = ($Rgb -shr 8) -band 0xFF
         $b = $Rgb -band 0xFF
 
-        $abgr = [int](0xFF000000 -bor ($b -shl 16) -bor ($g -shl 8) -bor $r)
-        Set-ItemProperty -Path $DwmKey -Name 'AccentColor' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+        # Windows 把这些 DWord 都按 ARGB（0xAARRGGBB）读，写成 ABGR 会变成另一个颜色
+        $argb = [int](0xFF000000 -bor ($r -shl 16) -bor ($g -shl 8) -bor $b)
+        Set-ItemProperty -Path $DwmKey -Name 'AccentColor' -Value $argb -Type DWord -ErrorAction SilentlyContinue
 
-        $argb = [int](0xC4000000 -bor ($r -shl 16) -bor ($g -shl 8) -bor $b)
-        Set-ItemProperty -Path $DwmKey -Name 'ColorizationColor' -Value $argb -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $DwmKey -Name 'ColorizationAfterglow' -Value $argb -Type DWord -ErrorAction SilentlyContinue
+        $colorization = [int](0xC4000000 -bor ($r -shl 16) -bor ($g -shl 8) -bor $b)
+        Set-ItemProperty -Path $DwmKey -Name 'ColorizationColor' -Value $colorization -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $DwmKey -Name 'ColorizationAfterglow' -Value $colorization -Type DWord -ErrorAction SilentlyContinue
 
-        Set-ItemProperty -Path $AccKey -Name 'AccentColorMenu' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $AccKey -Name 'StartColorMenu' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $AccKey -Name 'AccentColorMenu' -Value $argb -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $AccKey -Name 'StartColorMenu' -Value $argb -Type DWord -ErrorAction SilentlyContinue
         Set-ItemProperty -Path $AccKey -Name 'AccentPalette' -Value (New-AccentPalette $Rgb) -Type Binary -ErrorAction SilentlyContinue
 
         $r2 = [IntPtr]::Zero
