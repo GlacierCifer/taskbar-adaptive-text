@@ -71,8 +71,8 @@ public class TaInjector {
 
 function Set-TrayColorFile([string]$Hex) {
     # 托盘图标颜色走文件：换颜色不需要管理员，也就不用每次换壁纸都弹提权
-    if ($Hex -notmatch '^#[0-9A-Fa-f]{6}$') { return $false }
-    $Hex = $Hex.ToUpper()
+    if ($Hex -notmatch '^#[0-9A-Fa-f]{6}(;[0-9A-Fa-f]{6}|;#?[0-9A-Fa-f]{6})?$') { return $false }
+    $Hex = ($Hex -replace ';#', ';').ToUpper()
     try {
         $cur = ''
         if (Test-Path $TrayColorFile) { $cur = (Get-Content $TrayColorFile -Raw -ErrorAction SilentlyContinue) }

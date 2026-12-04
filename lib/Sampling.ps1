@@ -186,6 +186,67 @@ function Get-AutoTextMode {
     return $mode
 }
 
+function Get-TaskbarMajorityMode {
+    # 按「被文字压住的区域里，深色和浅色谁占的面积多」判断：
+    # 深色多 -> 白字；浅色多 -> 黑字。返回 'white' / 'black'，抓不到返回 $null
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $tr = New-Object DeskBandNative+WR
+    [void][DeskBandNative]::GetWindowRect($tb, [ref]$tr)
+    $w = $tr.Right - $tr.Left; $h = $tr.Bottom - $tr.Top
+    if ($w -lt 400 -or $h -lt 24) { return $null }
+
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try { $g.CopyFromScreen($tr.Left, $tr.Top, 0, 0, (New-Object System.Drawing.Size $w, $h)) }
+        finally { $g.Dispose() }
+
+        # 只看文字所在的右端区域（时钟 + 托盘），左边是应用图标，跟文字颜色无关
+        $xFrom = [Math]::Max(120, $w - 520)
+        $xTo = $w - 12
+        $y0 = [Math]::Max(3, [int]($h * 0.18))
+        $y1 = [Math]::Max($y0, [int]($h * 0.42))
+
+        $dark = 0; $light = 0
+        for ($y = $y0; $y -le $y1; $y += 2) {
+            for ($x = $xFrom; $x -lt $xTo; $x += 3) {
+                $c = $bmp.GetPixel($x, $y)
+                $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+                if ($lum -lt 128) { $dark++ } else { $light++ }
+            }
+        }
+        if (($dark + $light) -eq 0) { return $null }
+        if ($dark -ge $light) { return 'white' }
+        return 'black'
+    } catch {
+        return $null
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Get-DesiredTextModes([string]$TextMode) {
+    # 返回 @{ clock = 'white'|'black'; tray = ... }；判不出来返回 $null
+    if ($TextMode -eq 'white') { return @{ clock = 'white'; tray = 'white' } }
+    if ($TextMode -eq 'black') { return @{ clock = 'black'; tray = 'black' } }
+
+    $mode = Get-TaskbarMajorityMode
+    if ($mode) { return @{ clock = $mode; tray = $mode } }
+
+    # 退化：整条任务栏中位数
+    $lum = Get-TaskbarBandLuminance
+    if ($null -eq $lum) { $lum = Get-ClockBandLuminance }
+    if ($null -eq $lum) {
+        $src = Get-TargetSource
+        if ($src) { $lum = Get-BandLuminance $src.Path }
+    }
+    if ($null -eq $lum) { return $null }
+    $m = 'white'
+    if ($lum -ge $Threshold) { $m = 'black' }
+    return @{ clock = $m; tray = $m }
+}
+
 function Get-ClockBandLuminance {
     # 抓"壁纸层窗口"（Progman 下的 WorkerW），取任务栏右侧（时钟/托盘）背后那条的平均亮度。
     # 好处：不受窗口遮挡、不含桌面图标，量到的就是文字底下真实的底。
@@ -300,20 +361,9 @@ function Get-ShellExplorerProcess {
 }
 
 function Get-DesiredTextColor([string]$TextMode) {
-    # 唯一判定入口（面板/托盘/启动共用）：
-    # 先量任务栏右侧真实画面（含我们自己画的底色），量不到再回退壁纸文件。
-    if ($TextMode -eq 'white') { return 'white' }
-    if ($TextMode -eq 'black') { return 'black' }
-
-    $lum = Get-TaskbarBandLuminance
-    if ($null -eq $lum) { $lum = Get-ClockBandLuminance }
-    if ($null -eq $lum) {
-        $src = Get-TargetSource
-        if ($src) { $lum = Get-BandLuminance $src.Path }
-    }
-    if ($null -eq $lum) { return $null }   # 判不出来就别乱改
-
-    if ($lum -lt $Threshold) { return 'white' }
-    return 'black'
+    # 兼容旧调用：只返回时钟那个颜色
+    $modes = Get-DesiredTextModes $TextMode
+    if (-not $modes) { return $null }
+    return $modes.clock
 }
 

@@ -71,7 +71,8 @@ static void Log(PCWSTR fmt, ...) {
 static constexpr uint32_t kNothingToDo = 0xFFFFFFFF;
 
 
-static std::atomic<uint32_t> g_colorRgb{kNothingToDo};
+static std::atomic<uint32_t> g_clockRgb{kNothingToDo};
+static std::atomic<uint32_t> g_trayRgb{kNothingToDo};
 static std::atomic<bool> g_dirty{false};
 static std::atomic<InstanceHandle> g_frameHandle{0};
 static std::atomic<InstanceHandle> g_backgroundHandle{0};
@@ -106,35 +107,54 @@ static int HexVal(char c) {
     return -1;
 }
 
-static uint32_t ReadColorFile() {
+static void ReadColorFile(uint32_t& clockRgb, uint32_t& trayRgb) {
+    clockRgb = kNothingToDo;
+    trayRgb = kNothingToDo;
+
     std::wstring path = ColorFilePath();
     if (path.empty()) {
-        return kNothingToDo;
+        return;
     }
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return kNothingToDo;
+        return;
     }
     char buf[128]{};
     DWORD read = 0;
     ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr);
     CloseHandle(h);
 
+    // 格式： "#RRGGBB"  或  "#RRGGBB;#RRGGBB"（时钟;托盘）
     std::string text(buf, read);
-    size_t hash = text.find('#');
-    if (hash == std::string::npos || hash + 7 > text.size()) {
-        return kNothingToDo;
-    }
-    uint32_t rgb = 0;
-    for (int i = 0; i < 6; i++) {
-        int v = HexVal(text[hash + 1 + i]);
-        if (v < 0) {
+    size_t semi = text.find(';');
+    std::string first = semi == std::string::npos ? text : text.substr(0, semi);
+    std::string second = semi == std::string::npos ? text : text.substr(semi + 1);
+
+    auto parse = [](std::string const& s) -> uint32_t {
+        size_t hash = s.find('#');
+        if (hash == std::string::npos || hash + 7 > s.size()) {
             return kNothingToDo;
         }
-        rgb = (rgb << 4) | (uint32_t)v;
+        uint32_t rgb = 0;
+        for (int i = 0; i < 6; i++) {
+            int v = HexVal(s[hash + 1 + i]);
+            if (v < 0) {
+                return kNothingToDo;
+            }
+            rgb = (rgb << 4) | (uint32_t)v;
+        }
+        return rgb;
+    };
+
+    clockRgb = parse(first);
+    trayRgb = parse(second);
+    if (trayRgb == kNothingToDo) {
+        trayRgb = clockRgb;   // 只给一个颜色时两边一致
     }
-    return rgb;
+    if (clockRgb == kNothingToDo) {
+        clockRgb = trayRgb;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +180,8 @@ static bool EqualsA(winrt::hstring const& s, std::wstring_view other) {
 }
 
 struct WalkState {
-    Media::SolidColorBrush brush{nullptr};
+    Media::Brush brushClock{nullptr};
+    Media::Brush brushTray{nullptr};
     bool clear = false;
     int visited = 0;
     int painted = 0;
@@ -317,7 +338,7 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
                     if (state.clear) {
                         tb.ClearValue(Controls::TextBlock::ForegroundProperty());
                     } else {
-                        tb.Foreground(state.brush);
+                        tb.Foreground(isClockText ? state.brushClock : state.brushTray);
                     }
                     state.painted++;
                 }
@@ -325,7 +346,7 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
         } else if (EndsWithA(cls, L".FontIcon")) {
             auto fi = node.try_as<Controls::FontIcon>();
             if (fi && !state.clear) {
-                fi.Foreground(state.brush);
+                fi.Foreground(state.brushTray);
                 state.painted++;
             }
         }
@@ -809,9 +830,21 @@ static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& 
         root = parent;
     }
     PaintBackground(root, restore, painted);
-}static void ApplyPass(PVOID) {
-    uint32_t rgb = g_colorRgb.load();
-    if (rgb == kNothingToDo) {
+}
+
+static Media::Brush MakeColorBrush(uint32_t rgb) {
+    wui::Color color;
+    color.A = 255;
+    color.R = (uint8_t)((rgb >> 16) & 0xFF);
+    color.G = (uint8_t)((rgb >> 8) & 0xFF);
+    color.B = (uint8_t)(rgb & 0xFF);
+    return Media::SolidColorBrush{color};
+}
+
+static void ApplyPass(PVOID) {
+    uint32_t clockRgb = g_clockRgb.load();
+    uint32_t trayRgb = g_trayRgb.load();
+    if (clockRgb == kNothingToDo && trayRgb == kNothingToDo) {
         return;
     }
 
@@ -826,12 +859,8 @@ static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& 
     }
 
     WalkState state;
-    wui::Color color;
-    color.A = 255;
-    color.R = (uint8_t)((rgb >> 16) & 0xFF);
-    color.G = (uint8_t)((rgb >> 8) & 0xFF);
-    color.B = (uint8_t)(rgb & 0xFF);
-    state.brush = Media::SolidColorBrush{color};
+    state.brushClock = MakeColorBrush(clockRgb);
+    state.brushTray = MakeColorBrush(trayRgb);
 
     if (!WalkTray(watcher, state)) {
         return;
@@ -876,9 +905,9 @@ static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& 
             g_bgPainted = true;
         }
     }
-    if (g_lastApplied != rgb) {
-        g_lastApplied = rgb;
-        Log(L"# apply rgb=%06X painted=%d visited=%d", rgb, state.painted, state.visited);
+    if (g_lastApplied != clockRgb) {
+        g_lastApplied = clockRgb;
+        Log(L"# apply clock=%06X tray=%06X painted=%d", clockRgb, trayRgb, state.painted);
     }
 }
 
@@ -958,7 +987,12 @@ static DWORD WINAPI WorkerThread(LPVOID) {
 
     g_trayWnd = tray;
 
-    g_colorRgb.store(ReadColorFile());
+    {
+        uint32_t c = kNothingToDo, t2 = kNothingToDo;
+        ReadColorFile(c, t2);
+        g_clockRgb.store(c);
+        g_trayRgb.store(t2);
+    }
     {
         BgSpec spec = ReadBackgroundSpec();
         g_bgMode.store(spec.mode);
@@ -970,6 +1004,7 @@ static DWORD WINAPI WorkerThread(LPVOID) {
     }
 
     uint32_t lastColor = kNothingToDo;
+    uint32_t lastTrayColor = kNothingToDo;
     while (g_running) {
         Sleep(1000);
         if (!IsWindow(tray)) {
@@ -983,15 +1018,18 @@ static DWORD WINAPI WorkerThread(LPVOID) {
             g_dirty.store(true);
         }
 
-        uint32_t rgb = ReadColorFile();
-        if (rgb != lastColor) {
-            lastColor = rgb;
-            g_colorRgb.store(rgb);
+        uint32_t clockRgb = kNothingToDo, trayRgb = kNothingToDo;
+        ReadColorFile(clockRgb, trayRgb);
+        if (clockRgb != lastColor || trayRgb != lastTrayColor) {
+            lastColor = clockRgb;
+            lastTrayColor = trayRgb;
+            g_clockRgb.store(clockRgb);
+            g_trayRgb.store(trayRgb);
             g_lastApplied = kNothingToDo;
             g_dirty.store(true);
         }
 
-        if (rgb == kNothingToDo && g_paintedAnything) {
+        if (clockRgb == kNothingToDo && g_paintedAnything) {
             RunFromWindowThread(tray, RestorePass, nullptr);
             g_paintedAnything = false;
             lastColor = kNothingToDo;

@@ -17,20 +17,29 @@ $Credit = '竺笋（GlacierCifer）· 有 Bug 请找作者'
 . (Join-Path $Root 'lib\Compat.ps1')
 . (Join-Path $Root 'lib\Accent.ps1')
 
-function Apply-TextColor([string]$Desired) {
-    # 颜色唯一出口：自研 DLL（优先）或 Windhawk mod 都读同一个颜色文件。
-    # 两个都没有时才退：时钟 mod -> 系统深浅色。
-    if (-not $Desired) { return }
-    $hex = '#FFFFFF'
-    if ($Desired -eq 'black') { $hex = '#000000' }
-    Set-TrayColorFile $hex | Out-Null
+function Apply-TextColor([string]$Desired, [string]$TrayDesired = '') {
+    # 颜色唯一出口：时钟和托盘图标可以不同（混合明暗底时用）。
+    # 自研 DLL 优先；没有它时退回旧的时钟 mod / 系统深浅色。
+    if (-not $Desired -and -not $TrayDesired) { return }
+    if (-not $Desired) { $Desired = $TrayDesired }
+    if (-not $TrayDesired) { $TrayDesired = $Desired }
+
+    $clockHex = '#FFFFFF'
+    if ($Desired -eq 'black') { $clockHex = '#000000' }
+    $trayHex = '#FFFFFF'
+    if ($TrayDesired -eq 'black') { $trayHex = '#000000' }
+
+    $spec = $clockHex
+    if ($trayHex -ne $clockHex) { $spec = $clockHex + ';' + $trayHex }
+    Set-TrayColorFile $spec | Out-Null
+
     $loaded = $false
     if (Test-NativeColors) {
         try { $loaded = [TaInjector]::IsLoaded([TaInjector]::ShellPid(), 'TaskbarColors.dll') } catch { }
     }
     if ($loaded -or (Test-TrayMod)) { return }
     if (Test-ClockMod) {
-        Set-ClockModColor $hex | Out-Null
+        Set-ClockModColor $clockHex | Out-Null
         return
     }
     Set-TextMode $Desired
@@ -45,7 +54,7 @@ function Apply-Settings {
         # 底色刚改时屏幕上还是旧底色，等 DLL 画完再量，否则文字颜色会错一档
         Start-Sleep -Milliseconds 1600
     }
-    $desired = Get-DesiredTextColor $cfg.text
-    if ($desired) { Apply-TextColor $desired }
+    $modes = Get-DesiredTextModes $cfg.text
+    if ($modes) { Apply-TextColor $modes.clock $modes.tray }
     return $cfg
 }

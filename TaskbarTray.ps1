@@ -317,18 +317,18 @@ function Invoke-Evaluate {
         Ensure-WeBridge
     }
 
-    # 文字颜色只走 lib/Sampling.ps1 的 Get-DesiredTextColor（面板/启动同一套判定）
-    $desired = Get-DesiredTextColor $script:textMode
-    if (-not $desired) { return }
-    $script:desiredText = $desired
+    # 文字颜色走 lib/Sampling.ps1 的分区判定（时钟区 / 图标区各自选白黑）
+    $modes = Get-DesiredTextModes $script:textMode
+    if (-not $modes) { return }
+    $script:desiredText = $modes.clock
 
     # 底色、重点色、文字一起应用
     Apply-Background $script:bgMode $script:bgColor $script:bgAlpha
     if ($script:accent -eq 'follow') { $null = Update-WallpaperAccent }
-    Apply-TextColor $desired
+    Apply-TextColor $modes.clock $modes.tray
     try {
         Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ((Get-Date -Format 'HH:mm:ss') +
-            " text=$($script:textMode) bg=$($script:bgMode) desired=$($script:desiredText)")
+            " text=$($script:textMode) bg=$($script:bgMode) clock=$($modes.clock) tray=$($modes.tray)")
     } catch { }
 }
 
