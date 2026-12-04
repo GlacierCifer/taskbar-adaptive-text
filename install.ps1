@@ -2,7 +2,7 @@
 
 # ---------------------------------------------------------------
 # 安装：检查 / 自动获取 TranslucentTB，安装脚本，注册托盘入口
-# 作者：竺笋（GlacierCifer）  第三方插件，有 bug 请找作者
+# 作者：竺笋（GlacierCifer）
 # ---------------------------------------------------------------
 
 $src   = $PSScriptRoot
@@ -150,7 +150,7 @@ $sc = $ws.CreateShortcut($lnkBoot)
 $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
 $sc.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
 $sc.WorkingDirectory = $dst
-$sc.Description = '任务栏外观（第三方插件）——托盘入口'
+$sc.Description = '任务栏外观——托盘入口'
 if ($iconLoc) { $sc.IconLocation = $iconLoc }
 $sc.Save()
 
@@ -161,7 +161,7 @@ $sc3 = $ws.CreateShortcut($lnkStart)
 $sc3.TargetPath = "$env:SystemRoot\System32\wscript.exe"
 $sc3.Arguments = '"' + (Join-Path $dst 'TaskbarTray.vbs') + '"'
 $sc3.WorkingDirectory = $dst
-$sc3.Description = '任务栏外观（第三方插件）'
+$sc3.Description = '任务栏外观'
 if ($iconLoc) { $sc3.IconLocation = $iconLoc }
 $sc3.Save()
 

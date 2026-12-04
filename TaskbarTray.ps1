@@ -9,7 +9,7 @@
 #   - 自适应模式下的壁纸亮度检测（WinForms 定时器，每 3 秒一次）
 #
 # 作者：竺笋（GlacierCifer）
-# 第三方插件。有 bug 请反馈给作者，与 TranslucentTB 原作者无关。
+# 有 bug 请反馈给作者。
 # ---------------------------------------------------------------
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -63,6 +63,7 @@ $script:bgAlpha  = [int]$cfg.alpha
 $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
+$script:accent   = [string]$cfg.accent
 $script:desiredText = $null
 
 # 评估日志超过 512KB 就重开，避免无限增长
@@ -75,7 +76,7 @@ $script:clockMod = $false
 
 # 旧版配置（mode 字段）迁移后立刻写回新格式，免得每次读都要转换
 if (Test-LegacyConfig) {
-    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce
+    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce $script:accent
     $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 }
 
@@ -107,6 +108,8 @@ function Update-MenuState {
         $miBgBlur.Checked    = ($script:bgMode -eq 'blur')
         $miBgAcrylic.Checked = ($script:bgMode -eq 'acrylic')
         $miBgCustom.Checked  = ($script:bgMode -eq 'solid')
+        $miAccentFollow.Checked = ($script:accent -eq 'follow')
+        $miAccentOff.Checked    = ($script:accent -ne 'follow')
     }
     if ($ni) {
         $ni.Text = ('任务栏外观：{0}字 / {1}' -f (Get-TextLabel $script:textMode), (Get-BgLabel $script:bgMode))
@@ -114,7 +117,7 @@ function Update-MenuState {
 }
 
 function Save-State {
-    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce
+    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce $script:accent
     $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 }
 
@@ -123,6 +126,15 @@ function Set-TextChoice([string]$m) {
     $script:lastKind = $null
     Save-State
     Invoke-Evaluate
+    Update-MenuState
+}
+
+function Set-AccentChoice([string]$m) {
+    $script:accent = $m
+    $script:lastAccentTag = $null
+    Save-State
+    Invoke-Evaluate
+    Invoke-EvaluateSoon
     Update-MenuState
 }
 
@@ -166,7 +178,7 @@ if (Test-Path $icoPath) {
 } else {
     $ni.Icon = [System.Drawing.SystemIcons]::Application
 }
-$ni.Text = '任务栏外观 · 第三方插件（有 bug 找 竺笋 / GlacierCifer）'
+$ni.Text = '任务栏外观'
 $ni.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -195,6 +207,14 @@ $miBgCustom  = New-Object System.Windows.Forms.ToolStripMenuItem '自定义颜�
 [void]$miBg.DropDownItems.Add($miBgCustom)
 [void]$menu.Items.Add($miBg)
 
+# 重点色 ▸
+$miAccent = New-Object System.Windows.Forms.ToolStripMenuItem '重点色（强调色）'
+$miAccentFollow = New-Object System.Windows.Forms.ToolStripMenuItem '跟随壁纸主色'
+$miAccentOff    = New-Object System.Windows.Forms.ToolStripMenuItem '不修改'
+[void]$miAccent.DropDownItems.Add($miAccentFollow)
+[void]$miAccent.DropDownItems.Add($miAccentOff)
+[void]$menu.Items.Add($miAccent)
+
 [void]$menu.Items.Add('-')
 $miReshoot = New-Object System.Windows.Forms.ToolStripMenuItem '重新取色（重启任务栏）'
 [void]$menu.Items.Add($miReshoot)
@@ -216,18 +236,17 @@ $miBgClear.Add_Click({ Set-BgChoice 'clear' })
 $miBgBlur.Add_Click({ Set-BgChoice 'blur' })
 $miBgAcrylic.Add_Click({ Set-BgChoice 'acrylic' })
 $miBgCustom.Add_Click({ Open-Panel })
+$miAccentFollow.Add_Click({ Set-AccentChoice 'follow' })
+$miAccentOff.Add_Click({ Set-AccentChoice 'off' })
 $miReshoot.Add_Click({ Restart-Taskbar })
 $miPanel.Add_Click({ Open-Panel })
 
 $miAbout.Add_Click({
     $msg = @(
-        '任务栏外观（第三方插件）',
+        '任务栏外观',
         '',
         '作者：竺笋（GlacierCifer）',
         '有 bug 请找作者反馈。',
-        '',
-        '现在不依赖 TranslucentTB / Windhawk：',
-        '透明和文字图标颜色都由本插件自己的 DLL 完成。',
         '',
         '卸载：运行安装目录里的 uninstall.cmd'
     ) -join "`r`n"
@@ -251,11 +270,11 @@ $menu.Add_Opening({ Update-MenuState })
 $ni.ContextMenuStrip = $menu
 $ni.add_DoubleClick({ Open-Panel })
 
-# 启动时按 config.json 恢复（文字颜色 + 底色）
+# 启动时按 config.json 恢复（文字颜色 + 底色 + 重点色）
 $null = Apply-Settings
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
-Update-MenuState$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
+$script:accent   = [string]$cfg.accent
 Update-MenuState
 
 # ---------------------------------------------------------------- 事件驱动
@@ -271,6 +290,11 @@ function Sync-Config {
     $script:cfgStamp = $stamp
     $c = Read-Config
     $script:enforce = [bool]$c.enforce
+    if ([string]$c.accent -ne $script:accent) {
+        $script:accent = [string]$c.accent
+        $script:lastAccentTag = $null      # 换回 follow 时强制重算一次
+        Invoke-EvaluateSoon
+    }
     $bgChanged = (([string]$c.bg -ne $script:bgMode) -or ([string]$c.color -ne $script:bgColor) -or
                   ([int]$c.alpha -ne $script:bgAlpha))
     if (([string]$c.text -ne $script:textMode) -or $bgChanged) {
@@ -298,8 +322,9 @@ function Invoke-Evaluate {
     if (-not $desired) { return }
     $script:desiredText = $desired
 
-    # 底色和文字颜色一起应用
+    # 底色、重点色、文字一起应用
     Apply-Background $script:bgMode $script:bgColor $script:bgAlpha
+    if ($script:accent -eq 'follow') { $null = Update-WallpaperAccent }
     Apply-TextColor $desired
     try {
         Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ((Get-Date -Format 'HH:mm:ss') +

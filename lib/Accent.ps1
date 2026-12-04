@@ -1,0 +1,210 @@
+﻿# ---------------------------------------------------------------
+# lib/Accent.ps1 - 重点色跟随壁纸（模仿 Wallpaper Engine 的做法）
+#
+# 流程：取壁纸主色 -> 写 Windows 重点色注册表 -> 广播重绘
+#   HKCU\Software\Microsoft\Windows\DWM\AccentColor            （ABGR，0xAABBGGRR）
+#   HKCU\Software\Microsoft\Windows\DWM\ColorizationColor     （ARGB，0xC4RRGGBB）
+#   HKCU\Software\Microsoft\Windows\DWM\ColorizationAfterglow （同上）
+#   HKCU\...\Explorer\Accent\AccentColorMenu / StartColorMenu （ABGR）
+#   HKCU\...\Explorer\Accent\AccentPalette                    （8 段色板，BGRA）
+#
+# 取色优先用「屏幕上的壁纸层」（WorkerW 窗口，WE / 动态壁纸 / 静态壁纸都一样），
+# 抓不到才退回壁纸文件。
+# 色板是按基色做明度渐变生成的近似值（微软自己的算法没公开），主要影响开始菜单磁贴底色。
+#
+# 由 TaskbarCore.ps1 dot-source 引入，不要单独运行。
+# ---------------------------------------------------------------
+
+$DwmKey = 'HKCU:\Software\Microsoft\Windows\DWM'
+$AccKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent'
+
+$script:lastAccentRgb = $null
+$script:lastAccentTag = $null
+
+function Get-BitmapMainColor([System.Drawing.Bitmap]$Bmp) {
+    # 返回 0xRRGGBB；缩略图 + 定长数组做颜色统计（不用哈希表，PS 5.1 在函数里会出幺蛾子）
+    $small = $null
+    try {
+        $w = 96
+        $h = [Math]::Max(1, [int]($w * $Bmp.Height / [Math]::Max(1, $Bmp.Width)))
+        if ($h -gt 120) { $h = 120 }
+        $small = New-Object System.Drawing.Bitmap $Bmp, $w, $h
+
+        $n = 2048
+        $cnt = New-Object 'double[]' $n
+        $sumR = New-Object 'double[]' $n
+        $sumG = New-Object 'double[]' $n
+        $sumB = New-Object 'double[]' $n
+        $sumS = New-Object 'double[]' $n
+        $sumL = New-Object 'double[]' $n
+
+        for ($y = 0; $y -lt $h; $y++) {
+            for ($x = 0; $x -lt $w; $x++) {
+                $p = $small.GetPixel($x, $y)
+                $max = [Math]::Max($p.R, [Math]::Max($p.G, $p.B))
+                $min = [Math]::Min($p.R, [Math]::Min($p.G, $p.B))
+                $sat = 0.0
+                if ($max -gt 0) { $sat = ($max - $min) / [double]$max }
+                $light = ($p.R + $p.G + $p.B) / 765.0
+                $weight = 1.0
+                if ($light -lt 0.06 -or $light -gt 0.94) { $weight = 0.15 }
+
+                $idx = ([int]($p.R / 32) -shl 6) -bor ([int]($p.G / 32) -shl 3) -bor [int]($p.B / 32)
+                $cnt[$idx] += $weight
+                $sumR[$idx] += $p.R * $weight
+                $sumG[$idx] += $p.G * $weight
+                $sumB[$idx] += $p.B * $weight
+                $sumS[$idx] += $sat * $weight
+                $sumL[$idx] += $light * $weight
+            }
+        }
+
+        $bestIdx = -1
+        $bestScore = -1.0
+        for ($i = 0; $i -lt $n; $i++) {
+            if ($cnt[$i] -le 0) { continue }
+            $sat = $sumS[$i] / $cnt[$i]
+            $light = $sumL[$i] / $cnt[$i]
+            $score = $cnt[$i] * (0.25 + $sat) * (1.0 - [Math]::Abs($light - 0.5) * 0.6)
+            if ($score -gt $bestScore) { $bestScore = $score; $bestIdx = $i }
+        }
+        if ($bestIdx -lt 0) { return $null }
+
+        $r = [int][Math]::Round($sumR[$bestIdx] / $cnt[$bestIdx])
+        $g = [int][Math]::Round($sumG[$bestIdx] / $cnt[$bestIdx])
+        $b = [int][Math]::Round($sumB[$bestIdx] / $cnt[$bestIdx])
+        if ([Math]::Max($r, [Math]::Max($g, $b)) -lt 48) {
+            # 画面几乎全黑：给一个中性深蓝，别写纯黑
+            return 0x1E3A5F
+        }
+        return ([int]$r * 65536 + [int]$g * 256 + [int]$b)
+    } catch {
+        return $null
+    } finally {
+        if ($small) { $small.Dispose() }
+    }
+}
+
+function Get-ImageMainColor([string]$Path) {
+    $img = $null
+    $bmp = $null
+    try {
+        $img = [System.Drawing.Image]::FromFile($Path)
+        $bmp = New-Object System.Drawing.Bitmap $img
+        return (Get-BitmapMainColor $bmp)
+    } catch {
+        return $null
+    } finally {
+        if ($bmp) { $bmp.Dispose() }
+        if ($img) { $img.Dispose() }
+    }
+}
+
+function Get-WallpaperLayerColor {
+    # 直接从屏幕上的壁纸层（Progman 下的 WorkerW）取色：WE / Motion / 静态壁纸都适用
+    if (-not ('DeskBandNative' -as [type])) { return $null }
+    $pm = [DeskBandNative]::Find('Progman')
+    if ($pm -eq [IntPtr]::Zero) { return $null }
+    $layer = [IntPtr]::Zero
+    for ($c = [DeskBandNative]::GetWindow($pm, 5); $c -ne [IntPtr]::Zero; $c = [DeskBandNative]::GetWindow($c, 2)) {
+        if ([DeskBandNative]::Cls($c) -eq 'WorkerW') { $layer = $c; break }
+    }
+    if ($layer -eq [IntPtr]::Zero) { $layer = $pm }
+
+    $r = New-Object DeskBandNative+WR
+    [void][DeskBandNative]::GetWindowRect($layer, [ref]$r)
+    $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+    if ($w -lt 200 -or $h -lt 200) { return $null }
+
+    $bmp = $null
+    try {
+        # 只取 1/4 分辨率，快
+        $bmp = New-Object System.Drawing.Bitmap ([int]($w / 4)), ([int]($h / 4))
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $hdc = $g.GetHdc()
+        try {
+            if (-not [DeskBandNative]::PrintWindow($layer, $hdc, 2)) { return $null }
+        } finally {
+            $g.ReleaseHdc($hdc)
+            $g.Dispose()
+        }
+        return (Get-BitmapMainColor $bmp)
+    } catch {
+        return $null
+    } finally {
+        if ($bmp) { $bmp.Dispose() }
+    }
+}
+
+function New-AccentPalette([int]$Rgb) {
+    # 8 段 BGRA：明度从亮到暗，第 8 段 alpha=0（Windows 的惯例）
+    $r = ($Rgb -shr 16) -band 0xFF
+    $g = ($Rgb -shr 8) -band 0xFF
+    $b = $Rgb -band 0xFF
+    $factors = @(1.0, 0.82, 0.70, 0.58, 0.46, 0.34, 0.22)
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    foreach ($f in $factors) {
+        $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * $f)))
+        $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * $f)))
+        $bytes.Add([byte][Math]::Min(255, [Math]::Round($r * $f)))
+        $bytes.Add([byte]255)
+    }
+    $bytes.Add([byte][Math]::Min(255, [Math]::Round($b * 1.15)))
+    $bytes.Add([byte][Math]::Min(255, [Math]::Round($g * 1.15)))
+    $bytes.Add([byte][Math]::Min(255, [Math]::Round($r * 1.15)))
+    $bytes.Add([byte]0)
+    return $bytes.ToArray()
+}
+
+function Set-WindowsAccent([int]$Rgb) {
+    try {
+        $r = ($Rgb -shr 16) -band 0xFF
+        $g = ($Rgb -shr 8) -band 0xFF
+        $b = $Rgb -band 0xFF
+
+        $abgr = [int](0xFF000000 -bor ($b -shl 16) -bor ($g -shl 8) -bor $r)
+        Set-ItemProperty -Path $DwmKey -Name 'AccentColor' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+
+        $argb = [int](0xC4000000 -bor ($r -shl 16) -bor ($g -shl 8) -bor $b)
+        Set-ItemProperty -Path $DwmKey -Name 'ColorizationColor' -Value $argb -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $DwmKey -Name 'ColorizationAfterglow' -Value $argb -Type DWord -ErrorAction SilentlyContinue
+
+        Set-ItemProperty -Path $AccKey -Name 'AccentColorMenu' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $AccKey -Name 'StartColorMenu' -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $AccKey -Name 'AccentPalette' -Value (New-AccentPalette $Rgb) -Type Binary -ErrorAction SilentlyContinue
+
+        $r2 = [IntPtr]::Zero
+        [void][TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero,
+            'ImmersiveColorSet', 2, 2000, [ref]$r2)
+        [void][TbStyleNative]::SendMessageTimeout([IntPtr]0xffff, 0x0320, [IntPtr]$argb,
+            [IntPtr]::Zero, 2, 2000, [ref]$r2)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Update-WallpaperAccent {
+    # 壁纸主色 -> 系统重点色；同一张壁纸只算一次。返回 0xRRGGBB 或 $null
+    $src = Get-TargetSource
+    if (-not $src) { return $null }
+    if ($src.Kind -eq $script:lastAccentTag -and $null -ne $script:lastAccentRgb) {
+        return $script:lastAccentRgb
+    }
+
+    $rgb = Get-WallpaperLayerColor
+    if ($null -eq $rgb -and $src.Path -and (Test-Path $src.Path)) {
+        $rgb = Get-ImageMainColor $src.Path
+    }
+    if ($null -eq $rgb) { return $null }
+
+    if (Set-WindowsAccent $rgb) {
+        $script:lastAccentRgb = $rgb
+        $script:lastAccentTag = $src.Kind
+        try {
+            Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ('  accent rgb={0:X6} from {1}' -f $rgb, $src.Kind)
+        } catch { }
+        return $rgb
+    }
+    return $null
+}

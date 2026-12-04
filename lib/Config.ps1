@@ -7,7 +7,7 @@ $CfgFile = Join-Path $Root 'config.json'
 
 function Read-Config {
     # 新模型：text（文字颜色）和 bg（任务栏底色）是两个独立维度
-    $default = [pscustomobject]@{ text = 'auto'; bg = 'clear'; color = '#1E3A5F'; alpha = 70; enforce = $false }
+    $default = [pscustomobject]@{ text = 'auto'; bg = 'clear'; color = '#1E3A5F'; alpha = 70; enforce = $false; accent = 'off' }
     if (-not (Test-Path $CfgFile)) { return $default }
     try {
         $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
@@ -26,7 +26,7 @@ function Read-Config {
             if ($color -notmatch '^#[0-9A-Fa-f]{6}$') { $color = '#000000' }
             return [pscustomobject]@{
                 text = $text; bg = $bg; color = $color
-                alpha = [int]$j.alpha; enforce = [bool]$j.enforce
+                alpha = [int]$j.alpha; enforce = [bool]$j.enforce; accent = 'off'
             }
         }
 
@@ -37,10 +37,12 @@ function Read-Config {
                 color   = [string]$j.color
                 alpha   = [int]$j.alpha
                 enforce = [bool]$j.enforce
+                accent  = ([string]$j.accent).ToLower()
             }
             if ($cfg.text -notin @('auto', 'white', 'black')) { $cfg.text = 'auto' }
             if ($cfg.bg -eq 'custom') { $cfg.bg = 'solid' }
             if ($cfg.bg -notin @('normal', 'clear', 'solid', 'blur', 'acrylic')) { $cfg.bg = 'clear' }
+            if ($cfg.accent -notin @('follow', 'off')) { $cfg.accent = 'off' }
             if ($cfg.color -notmatch '^#[0-9A-Fa-f]{6}$') { $cfg.color = $default.color }
             return $cfg
         }
@@ -53,8 +55,8 @@ function Test-LegacyConfig {
     try { $j = Get-Content $CfgFile -Raw | ConvertFrom-Json; return [bool]$j.mode } catch { return $false }
 }
 
-function Save-Config([string]$Text, [string]$Bg, [string]$Color, [int]$Alpha, [bool]$Enforce = $false) {
-    [pscustomobject]@{ text = $Text; bg = $Bg; color = $Color; alpha = $Alpha; enforce = $Enforce } |
+function Save-Config([string]$Text, [string]$Bg, [string]$Color, [int]$Alpha, [bool]$Enforce = $false, [string]$Accent = 'off') {
+    [pscustomobject]@{ text = $Text; bg = $Bg; color = $Color; alpha = $Alpha; enforce = $Enforce; accent = $Accent } |
         ConvertTo-Json -Compress | Set-Content -Path $CfgFile -Encoding utf8
 }
 

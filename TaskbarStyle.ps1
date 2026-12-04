@@ -9,7 +9,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 # 也可以用 -Apply 让它无界面地应用当前配置
 #
 # 作者：竺笋（GlacierCifer）
-# 第三方插件。有 bug 请反馈给作者。
+# 有 bug 请反馈给作者。
 # ---------------------------------------------------------------
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -137,6 +137,13 @@ $chkEnforce.Text = '别处改了系统深浅色时纠回（会影响开始菜单
 $chkEnforce.Location = New-Object System.Drawing.Point(22, 552)
 $chkEnforce.Size = New-Object System.Drawing.Size(420, 40)
 $chkEnforce.Checked = [bool]$cfg.enforce
+
+$chkAccent = New-Object System.Windows.Forms.CheckBox
+$chkAccent.Text = '重点色（强调色）跟随壁纸主色'
+$chkAccent.Location = New-Object System.Drawing.Point(22, 526)
+$chkAccent.Size = New-Object System.Drawing.Size(420, 30)
+$chkAccent.Checked = ([string]$cfg.accent -eq 'follow')
+$form.Controls.Add($chkAccent)
 $form.Controls.Add($chkEnforce)
 
 $lblCredit = New-Object System.Windows.Forms.Label
@@ -206,7 +213,9 @@ $btnApply.Add_Click({
     $lblStatus.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
 
-    Save-Config $text $bg $script:customRgb ([int]$tb.Value) ([bool]$chkEnforce.Checked)
+    $accent = 'off'
+    if ($chkAccent.Checked) { $accent = 'follow' }
+    Save-Config $text $bg $script:customRgb ([int]$tb.Value) ([bool]$chkEnforce.Checked) $accent
     $null = Apply-Settings
 
     $textLabel = @{ auto = '自适应'; white = '白色'; black = '黑色' }[$text]
