@@ -22,66 +22,17 @@ $script:lastAccentRgb = $null
 $script:lastAccentTag = $null
 
 function Get-BitmapMainColor([System.Drawing.Bitmap]$Bmp) {
-    # 返回 0xRRGGBB；缩略图 + 定长数组做颜色统计（不用哈希表，PS 5.1 在函数里会出幺蛾子）
-    $small = $null
+    # 主色计算挪到 C#（TaSampler），PowerShell 里逐像素太慢
+    if (-not ('TaSampler' -as [type])) { return $null }
     try {
-        $w = 96
-        $h = [Math]::Max(1, [int]($w * $Bmp.Height / [Math]::Max(1, $Bmp.Width)))
-        if ($h -gt 120) { $h = 120 }
-        $small = New-Object System.Drawing.Bitmap $Bmp, $w, $h
-
-        $n = 2048
-        $cnt = New-Object 'double[]' $n
-        $sumR = New-Object 'double[]' $n
-        $sumG = New-Object 'double[]' $n
-        $sumB = New-Object 'double[]' $n
-        $sumS = New-Object 'double[]' $n
-        $sumL = New-Object 'double[]' $n
-
-        for ($y = 0; $y -lt $h; $y++) {
-            for ($x = 0; $x -lt $w; $x++) {
-                $p = $small.GetPixel($x, $y)
-                $max = [Math]::Max($p.R, [Math]::Max($p.G, $p.B))
-                $min = [Math]::Min($p.R, [Math]::Min($p.G, $p.B))
-                $sat = 0.0
-                if ($max -gt 0) { $sat = ($max - $min) / [double]$max }
-                $light = ($p.R + $p.G + $p.B) / 765.0
-                $weight = 1.0
-                if ($light -lt 0.06 -or $light -gt 0.94) { $weight = 0.15 }
-
-                $idx = ([int]($p.R / 32) -shl 6) -bor ([int]($p.G / 32) -shl 3) -bor [int]($p.B / 32)
-                $cnt[$idx] += $weight
-                $sumR[$idx] += $p.R * $weight
-                $sumG[$idx] += $p.G * $weight
-                $sumB[$idx] += $p.B * $weight
-                $sumS[$idx] += $sat * $weight
-                $sumL[$idx] += $light * $weight
-            }
-        }
-
-        $bestIdx = -1
-        $bestScore = -1.0
-        for ($i = 0; $i -lt $n; $i++) {
-            if ($cnt[$i] -le 0) { continue }
-            $sat = $sumS[$i] / $cnt[$i]
-            $light = $sumL[$i] / $cnt[$i]
-            $score = $cnt[$i] * (0.25 + $sat) * (1.0 - [Math]::Abs($light - 0.5) * 0.6)
-            if ($score -gt $bestScore) { $bestScore = $score; $bestIdx = $i }
-        }
-        if ($bestIdx -lt 0) { return $null }
-
-        $r = [int][Math]::Round($sumR[$bestIdx] / $cnt[$bestIdx])
-        $g = [int][Math]::Round($sumG[$bestIdx] / $cnt[$bestIdx])
-        $b = [int][Math]::Round($sumB[$bestIdx] / $cnt[$bestIdx])
-        if ([Math]::Max($r, [Math]::Max($g, $b)) -lt 48) {
+        $v = [TaSampler]::MainColor($Bmp)
+        if ($v -lt 0) {
             # 画面几乎全黑：给一个中性深蓝，别写纯黑
             return 0x1E3A5F
         }
-        return ([int]$r * 65536 + [int]$g * 256 + [int]$b)
+        return $v
     } catch {
         return $null
-    } finally {
-        if ($small) { $small.Dispose() }
     }
 }
 

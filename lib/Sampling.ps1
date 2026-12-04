@@ -7,6 +7,123 @@ $Desktop   = 'HKCU:\Control Panel\Desktop'
 $Threshold = 140      # 亮度阈值 0-255：低于 -> 白字；高于 -> 黑字
 $BandRatio = 0.03     # 取壁纸底部 3%（1600px 屏约等于 48px 任务栏）
 
+
+# ---------------------------------------------------------------- 采样加速
+# PowerShell 里逐像素 GetPixel 很慢（每轮 5000+ 次），把缩略图和统计挪进 C#。
+if (-not ('TaSampler' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Drawing @"
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+
+public static class TaSampler
+{
+    // 把图缩到 96 宽再算「主色」，返回 0xRRGGBB；全黑等极端情况返回 -1
+    public static int MainColor(Bitmap src)
+    {
+        int w = 96;
+        int h = Math.Max(1, (int)((long)w * src.Height / Math.Max(1, src.Width)));
+        if (h > 120) h = 120;
+        using (var small = new Bitmap(src, w, h))
+        {
+            int n = 2048;
+            double[] cnt = new double[n], sr = new double[n], sg = new double[n], sb = new double[n], ss = new double[n], sl = new double[n];
+            var rect = new Rectangle(0, 0, w, h);
+            BitmapData data = small.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = data.Stride;
+                byte[] buf = new byte[stride * h];
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                for (int y = 0; y < h; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = row + x * 4;
+                        int b = buf[i], g = buf[i + 1], r = buf[i + 2];
+                        int max = Math.Max(r, Math.Max(g, b));
+                        int min = Math.Min(r, Math.Min(g, b));
+                        double sat = max > 0 ? (max - min) / (double)max : 0.0;
+                        double light = (r + g + b) / 765.0;
+                        double weight = (light < 0.06 || light > 0.94) ? 0.15 : 1.0;
+                        int idx = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+                        cnt[idx] += weight;
+                        sr[idx] += r * weight; sg[idx] += g * weight; sb[idx] += b * weight;
+                        ss[idx] += sat * weight; sl[idx] += light * weight;
+                    }
+                }
+            }
+            finally { small.UnlockBits(data); }
+
+            int best = -1; double bestScore = -1;
+            for (int i = 0; i < n; i++)
+            {
+                if (cnt[i] <= 0) continue;
+                double sat = ss[i] / cnt[i], light = sl[i] / cnt[i];
+                double score = cnt[i] * (0.25 + sat) * (1.0 - Math.Abs(light - 0.5) * 0.6);
+                if (score > bestScore) { bestScore = score; best = i; }
+            }
+            if (best < 0) return -1;
+            int rr = (int)Math.Round(sr[best] / cnt[best]);
+            int gg = (int)Math.Round(sg[best] / cnt[best]);
+            int bb = (int)Math.Round(sb[best] / cnt[best]);
+            if (Math.Max(rr, Math.Max(gg, bb)) < 48) return -1;
+            return (rr << 16) | (gg << 8) | bb;
+        }
+    }
+
+    // 区域里深色像素多还是浅色多：返回 true 表示深色占多数（该用白字）
+    public static bool DarkMajority(Bitmap src, int x0, int x1, int y0, int y1, int stepX, int stepY)
+    {
+        int dark = 0, light = 0;
+        var rect = new Rectangle(0, 0, src.Width, src.Height);
+        BitmapData data = src.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = data.Stride;
+            byte[] buf = new byte[stride * src.Height];
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            if (x1 > src.Width) x1 = src.Width;
+            if (y1 > src.Height) y1 = src.Height;
+            for (int y = Math.Max(0, y0); y < y1; y += stepY)
+            {
+                int row = y * stride;
+                for (int x = Math.Max(0, x0); x < x1; x += stepX)
+                {
+                    int i = row + x * 4;
+                    int lum = (30 * buf[i + 2] + 59 * buf[i + 1] + 11 * buf[i]) / 100;
+                    if (lum < 128) dark++; else light++;
+                }
+            }
+        }
+        finally { src.UnlockBits(data); }
+        return dark >= light;
+    }
+
+    // 便宜的画面签名：抽样 24 个点，颜色有变化签名就变
+    public static ulong Signature(Bitmap src, int x0, int x1, int y0, int y1)
+    {
+        ulong hash = 1469598103934665603UL;
+        int n = 24;
+        for (int k = 0; k < n; k++)
+        {
+            int x = x0 + (int)((long)(x1 - x0) * k / Math.Max(1, n - 1));
+            int y = (y0 + y1) / 2;
+            if (x >= src.Width) x = src.Width - 1;
+            if (y >= src.Height) y = src.Height - 1;
+            Color c = src.GetPixel(x, y);
+            hash = (hash ^ (ulong)(c.R << 16 | c.G << 8 | c.B)) * 1099511628211UL;
+            y = y0 + (int)((long)(y1 - y0) * k / Math.Max(1, n - 1));
+            c = src.GetPixel(x, y);
+            hash = (hash ^ (ulong)(c.R << 16 | c.G << 8 | c.B)) * 1099511628211UL;
+        }
+        return hash;
+    }
+}
+"@
+}
+
 if (-not ('DeskBandNative' -as [type])) {
     Add-Type @"
 using System;
@@ -187,8 +304,7 @@ function Get-AutoTextMode {
 }
 
 function Get-TaskbarMajorityMode {
-    # 按「被文字压住的区域里，深色和浅色谁占的面积多」判断：
-    # 深色多 -> 白字；浅色多 -> 黑字。返回 'white' / 'black'，抓不到返回 $null
+    # 按「被文字压住的区域里，深色和浅色谁占的面积多」判断：深色多 -> 白字
     $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
     if ($tb -eq [IntPtr]::Zero) { return $null }
     $tr = New-Object DeskBandNative+WR
@@ -201,23 +317,10 @@ function Get-TaskbarMajorityMode {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         try { $g.CopyFromScreen($tr.Left, $tr.Top, 0, 0, (New-Object System.Drawing.Size $w, $h)) }
         finally { $g.Dispose() }
-
-        # 只看文字所在的右端区域（时钟 + 托盘），左边是应用图标，跟文字颜色无关
         $xFrom = [Math]::Max(120, $w - 520)
-        $xTo = $w - 12
         $y0 = [Math]::Max(3, [int]($h * 0.18))
         $y1 = [Math]::Max($y0, [int]($h * 0.42))
-
-        $dark = 0; $light = 0
-        for ($y = $y0; $y -le $y1; $y += 2) {
-            for ($x = $xFrom; $x -lt $xTo; $x += 3) {
-                $c = $bmp.GetPixel($x, $y)
-                $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
-                if ($lum -lt 128) { $dark++ } else { $light++ }
-            }
-        }
-        if (($dark + $light) -eq 0) { return $null }
-        if ($dark -ge $light) { return 'white' }
+        if ([TaSampler]::DarkMajority($bmp, $xFrom, $w - 12, $y0, $y1, 3, 2)) { return 'white' }
         return 'black'
     } catch {
         return $null
@@ -226,10 +329,62 @@ function Get-TaskbarMajorityMode {
     }
 }
 
-function Get-DesiredTextModes([string]$TextMode) {
+function Get-TaskbarState {
+    # 一次截图同时得到「画面指纹」和「深色/浅色多数」，省掉重复截屏
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $tr = New-Object DeskBandNative+WR
+    [void][DeskBandNative]::GetWindowRect($tb, [ref]$tr)
+    $w = $tr.Right - $tr.Left; $h = $tr.Bottom - $tr.Top
+    if ($w -lt 400 -or $h -lt 24) { return $null }
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try { $g.CopyFromScreen($tr.Left, $tr.Top, 0, 0, (New-Object System.Drawing.Size $w, $h)) }
+        finally { $g.Dispose() }
+
+        $xFrom = [Math]::Max(120, $w - 560)
+        $y0 = [Math]::Max(3, [int]($h * 0.18))
+        $y1 = [Math]::Max($y0, [int]($h * 0.42))
+        $sig = [TaSampler]::Signature($bmp, $xFrom, $w - 12, $y0, $y1)
+        $voteFrom = [Math]::Max(120, $w - 520)
+        $vote = 'black'
+        if ([TaSampler]::DarkMajority($bmp, $voteFrom, $w - 12, $y0, $y1, 3, 2)) { $vote = 'white' }
+        return @{ signature = $sig; mode = $vote }
+    } catch {
+        return $null
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Get-TaskbarProbe {
+    # 便宜的画面指纹（24 个点）：没变就让调用方直接跳过后续统计
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $tr = New-Object DeskBandNative+WR
+    [void][DeskBandNative]::GetWindowRect($tb, [ref]$tr)
+    $w = $tr.Right - $tr.Left; $h = $tr.Bottom - $tr.Top
+    if ($w -lt 400 -or $h -lt 24) { return $null }
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try { $g.CopyFromScreen($tr.Left, $tr.Top, 0, 0, (New-Object System.Drawing.Size $w, $h)) }
+        finally { $g.Dispose() }
+        return [TaSampler]::Signature($bmp, [Math]::Max(120, $w - 560), $w - 12,
+            [Math]::Max(3, [int]($h * 0.18)), [Math]::Max(4, [int]($h * 0.42)))
+    } catch {
+        return $null
+    } finally {
+        $bmp.Dispose()
+    }
+}
+function Get-DesiredTextModes([string]$TextMode, [string]$KnownMode = '') {
     # 返回 @{ clock = 'white'|'black'; tray = ... }；判不出来返回 $null
     if ($TextMode -eq 'white') { return @{ clock = 'white'; tray = 'white' } }
     if ($TextMode -eq 'black') { return @{ clock = 'black'; tray = 'black' } }
+
+    if ($KnownMode) { return @{ clock = $KnownMode; tray = $KnownMode } }
 
     $mode = Get-TaskbarMajorityMode
     if ($mode) { return @{ clock = $mode; tray = $mode } }

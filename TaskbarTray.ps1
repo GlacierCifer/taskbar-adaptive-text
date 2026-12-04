@@ -317,8 +317,15 @@ function Invoke-Evaluate {
         Ensure-WeBridge
     }
 
-    # 文字颜色走 lib/Sampling.ps1 的分区判定（时钟区 / 图标区各自选白黑）
-    $modes = Get-DesiredTextModes $script:textMode
+    # 一次截图拿到指纹和明暗判断；指纹没变就整轮跳过
+    $state = Get-TaskbarState
+    if ($state) {
+        if ($state.signature -eq $script:lastProbe) { return }
+        $script:lastProbe = $state.signature
+    }
+
+    # 文字颜色走 lib/Sampling.ps1 的判定
+    $modes = Get-DesiredTextModes $script:textMode $(if ($state) { $state.mode } else { '' })
     if (-not $modes) { return }
     $script:desiredText = $modes.clock
 
@@ -340,6 +347,7 @@ $script:reevalTimer.Add_Tick({
 })
 
 function Invoke-EvaluateSoon {
+    $script:lastProbe = $null
     # 底色刚变时，屏幕还没重绘；等 1.5 秒再量一次，避免按旧底色选文字颜色
     $script:reevalTimer.Stop()
     $script:reevalTimer.Start()
@@ -460,7 +468,7 @@ $script:shellTimer.Add_Tick({
     # 同一个 shell：每 5 秒确认 DLL 还在（被 TB 抢了 TAP 或注入失败时重试）
     if ($shellProcId -eq $global:TaShellId) {
         if (-not (Test-NativeColors)) { return }
-        if ([TaInjector]::IsLoaded($shellProcId, 'TaskbarColors.dll')) {
+        if (Test-NativeLoaded) {
             $global:TaInjectFails = 0
             return
         }
