@@ -98,7 +98,13 @@ Get-ChildItem (Join-Path $src 'lib') -Filter '*.ps1' -ErrorAction SilentlyContin
 # 2b. 自研取色 DLL（不依赖 Windhawk）：装 DLL + 一次管理员准备
 $nativeSrc = Join-Path $src 'native\TaskbarColors.dll'
 if (Test-Path $nativeSrc) {
-    Copy-Item $nativeSrc (Join-Path $dst 'TaskbarColors.dll') -Force
+    # 带时间戳：旧的 DLL 可能正被 explorer 占用，同名文件复制不进去
+    $dllName = ('TaskbarColors_{0}.dll' -f (Get-Date).ToString('yyMMddHHmmss'))
+    Copy-Item $nativeSrc (Join-Path $dst $dllName) -Force
+    # 清掉没被占用的旧版本（还被占用的留给下次重启自动释放）
+    Get-ChildItem $dst -Filter 'TaskbarColors*.dll' |
+        Where-Object { $_.Name -ne $dllName } |
+        ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
     $helperPath = Join-Path $dst 'TaskbarTextColor.ps1'
     try {
         Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(

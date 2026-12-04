@@ -5,7 +5,9 @@
 
 $TrayColorFile  = Join-Path $Root 'tray-color.txt'
 $TaskbarBgFile  = Join-Path $Root 'taskbar-bg.txt'
-$NativeDll      = Join-Path $Root 'TaskbarColors.dll'
+# DLL 文件名带时间戳（升级时旧文件被 explorer 占用也能装新版本）
+$NativeDll      = (Get-ChildItem $Root -Filter 'TaskbarColors*.dll' -ErrorAction SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 $NativeFailFile = Join-Path $Root 'native-failed.flag'
 
 if (-not ('TaInjector' -as [type])) {
@@ -38,7 +40,7 @@ public class TaInjector {
         try {
             using (Process p = Process.GetProcessById(pid)) {
                 foreach (ProcessModule m in p.Modules) {
-                    if (string.Equals(m.ModuleName, moduleName, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (System.Text.RegularExpressions.Regex.IsMatch(m.ModuleName, '^' + moduleName.Replace("*", ".*") + '$', System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
                 }
             }
         } catch { }
@@ -84,7 +86,7 @@ function Set-TrayColorFile([string]$Hex) {
 }
 
 function Test-NativeColors {
-    return ((Test-Path $NativeDll) -and -not (Test-Path $NativeFailFile))
+    return ([bool]$NativeDll -and -not (Test-Path $NativeFailFile))
 }
 
 function Install-NativeColors {
@@ -92,7 +94,7 @@ function Install-NativeColors {
     if (-not (Test-NativeColors)) { return $false }
     $spid = [TaInjector]::ShellPid()
     if ($spid -le 0) { return $false }
-    if ([TaInjector]::IsLoaded($spid, 'TaskbarColors.dll')) { return $true }
+    if ([TaInjector]::IsLoaded($spid, 'TaskbarColors*.dll')) { return $true }
     $r = [TaInjector]::Inject($spid, $NativeDll)
     try { Add-Content (Join-Path $env:TEMP 'textcolor-helper.log') -Value ((Get-Date -Format 'HH:mm:ss') + " native inject pid=$spid -> $r") } catch { }
     return ($r -eq 'ok')
