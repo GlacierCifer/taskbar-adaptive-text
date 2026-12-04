@@ -29,6 +29,7 @@ namespace wui = winrt::Windows::UI;
 static HANDLE g_logFile = INVALID_HANDLE_VALUE;
 static SRWLOCK g_logLock = SRWLOCK_INIT;
 static volatile LONG g_logLines = 0;
+static std::atomic<long long> g_logBytes{0};
 
 static void LogOpen() {
     WCHAR tempPath[MAX_PATH];
@@ -43,23 +44,47 @@ static void LogOpen() {
 }
 
 static void Log(PCWSTR fmt, ...) {
-    if (g_logFile == INVALID_HANDLE_VALUE || g_logLines >= 2000) {
+    if (g_logFile == INVALID_HANDLE_VALUE) {
         return;
     }
     WCHAR buf[2048];
-    va_list args;
-    va_start(args, fmt);
-    int len = vswprintf(buf, 2048, fmt, args);
-    va_end(args);
-    if (len <= 0) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    int len = wsprintfW(buf, L"[%02d:%02d:%02d.%03d pid=%u] ", st.wHour, st.wMinute, st.wSecond,
+                        st.wMilliseconds, GetCurrentProcessId());
+    if (len <= 0 || len >= 2048) {
         return;
     }
+    va_list args;
+    va_start(args, fmt);
+    int n = vswprintf(buf + len, (size_t)(2048 - len), fmt, args);
+    va_end(args);
+    if (n <= 0) {
+        return;
+    }
+    len += n;
+
     AcquireSRWLockExclusive(&g_logLock);
-    if (g_logFile != INVALID_HANDLE_VALUE && g_logLines < 2000) {
-        InterlockedIncrement(&g_logLines);
+    if (g_logFile != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         WriteFile(g_logFile, buf, (DWORD)len * sizeof(WCHAR), &written, nullptr);
         WriteFile(g_logFile, L"\r\n", 2 * sizeof(WCHAR), &written, nullptr);
+        g_logBytes += (long long)(len + 2) * sizeof(WCHAR);
+
+        // 按大小滚动：超过 4MB 就重开，避免"写满上限后永久沉默"
+        if (g_logBytes > 4LL * 1024 * 1024) {
+            CloseHandle(g_logFile);
+            g_logFile = INVALID_HANDLE_VALUE;
+            WCHAR tempPath[MAX_PATH];
+            DWORD t = GetTempPathW(MAX_PATH, tempPath);
+            if (t && t < MAX_PATH) {
+                WCHAR filePath[MAX_PATH];
+                wsprintfW(filePath, L"%staskbar-tray-colors.log", tempPath);
+                DeleteFileW(filePath);
+            }
+            g_logBytes = 0;
+            LogOpen();
+        }
     }
     ReleaseSRWLockExclusive(&g_logLock);
 }
@@ -1005,10 +1030,29 @@ static DWORD WINAPI WorkerThread(LPVOID) {
 
     uint32_t lastColor = kNothingToDo;
     uint32_t lastTrayColor = kNothingToDo;
+    DWORD lastBeat = GetTickCount();
     while (g_running) {
         Sleep(1000);
+
+        // 心跳：让外部能区分"线程死了"和"只是没活干"
+        if (GetTickCount() - lastBeat >= 30000) {
+            lastBeat = GetTickCount();
+            Log(L"# alive frame=%p dirty=%d", (void*)(uintptr_t)g_frameHandle.load(), (int)g_dirty.load());
+        }
+
+        // 任务栏窗口被重建（explorer 没重启）时重新找窗口并重挂 TAP，别直接退出
         if (!IsWindow(tray)) {
-            break;
+            HWND again = FindWindowW(L"Shell_TrayWnd", nullptr);
+            if (!again) {
+                continue;
+            }
+            Log(L"# tray window re-created old=%p new=%p", (void*)tray, (void*)again);
+            tray = again;
+            g_trayWnd = tray;
+            if (!RunFromWindowThread(tray, InjectTap, nullptr)) {
+                Log(L"# re-inject tap failed");
+            }
+            continue;
         }
 
         BgSpec spec = ReadBackgroundSpec();
