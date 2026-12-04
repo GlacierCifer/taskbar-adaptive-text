@@ -88,6 +88,11 @@ foreach ($f in @('TaskbarCore.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1',
     $s = Join-Path $src $f
     if (Test-Path $s) { Copy-Item $s (Join-Path $dst $f) -Force }
 }
+# 功能模块
+$libDst = Join-Path $dst 'lib'
+New-Item -ItemType Directory -Path $libDst -Force | Out-Null
+Get-ChildItem (Join-Path $src 'lib') -Filter '*.ps1' -ErrorAction SilentlyContinue |
+    ForEach-Object { Copy-Item $_.FullName (Join-Path $libDst $_.Name) -Force }
 
 
 # 2b. 自研取色 DLL（不依赖 Windhawk）：装 DLL + 一次管理员准备

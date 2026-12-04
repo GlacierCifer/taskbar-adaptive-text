@@ -82,8 +82,13 @@ function Get-TextLabel([string]$m) {
 }
 
 function Get-BgLabel([string]$m) {
-    if ($m -eq 'custom') { return '自定义底色' }
-    return '透明'
+    switch ($m) {
+        'normal'  { return '原版' }
+        'clear'   { return '透明' }
+        'blur'    { return '磨砂' }
+        'acrylic' { return '亚克力' }
+        default   { return '自定义' }
+    }
 }
 
 function Update-MenuState {
@@ -91,8 +96,11 @@ function Update-MenuState {
         $miTextAuto.Checked  = ($script:textMode -eq 'auto')
         $miTextWhite.Checked = ($script:textMode -eq 'white')
         $miTextBlack.Checked = ($script:textMode -eq 'black')
-        $miBgClear.Checked   = ($script:bgMode -ne 'custom')
-        $miBgCustom.Checked  = ($script:bgMode -eq 'custom')
+        $miBgNormal.Checked  = ($script:bgMode -eq 'normal')
+        $miBgClear.Checked   = ($script:bgMode -eq 'clear')
+        $miBgBlur.Checked    = ($script:bgMode -eq 'blur')
+        $miBgAcrylic.Checked = ($script:bgMode -eq 'acrylic')
+        $miBgCustom.Checked  = ($script:bgMode -eq 'solid')
     }
     if ($ni) {
         $ni.Text = ('任务栏外观：{0}字 / {1}' -f (Get-TextLabel $script:textMode), (Get-BgLabel $script:bgMode))
@@ -169,9 +177,15 @@ $miTextBlack = New-Object System.Windows.Forms.ToolStripMenuItem '黑色'
 
 # 任务栏底色 ▸
 $miBg = New-Object System.Windows.Forms.ToolStripMenuItem '任务栏底色'
-$miBgClear  = New-Object System.Windows.Forms.ToolStripMenuItem '完全透明'
-$miBgCustom = New-Object System.Windows.Forms.ToolStripMenuItem '自定义底色…'
+$miBgNormal  = New-Object System.Windows.Forms.ToolStripMenuItem '原版（系统默认）'
+$miBgClear   = New-Object System.Windows.Forms.ToolStripMenuItem '完全透明'
+$miBgBlur    = New-Object System.Windows.Forms.ToolStripMenuItem '磨砂玻璃'
+$miBgAcrylic = New-Object System.Windows.Forms.ToolStripMenuItem '亚克力'
+$miBgCustom  = New-Object System.Windows.Forms.ToolStripMenuItem '自定义颜色…'
+[void]$miBg.DropDownItems.Add($miBgNormal)
 [void]$miBg.DropDownItems.Add($miBgClear)
+[void]$miBg.DropDownItems.Add($miBgBlur)
+[void]$miBg.DropDownItems.Add($miBgAcrylic)
 [void]$miBg.DropDownItems.Add($miBgCustom)
 [void]$menu.Items.Add($miBg)
 
@@ -191,7 +205,10 @@ $miExit = New-Object System.Windows.Forms.ToolStripMenuItem '退出'
 $miTextAuto.Add_Click({ Set-TextChoice 'auto' })
 $miTextWhite.Add_Click({ Set-TextChoice 'white' })
 $miTextBlack.Add_Click({ Set-TextChoice 'black' })
+$miBgNormal.Add_Click({ Set-BgChoice 'normal' })
 $miBgClear.Add_Click({ Set-BgChoice 'clear' })
+$miBgBlur.Add_Click({ Set-BgChoice 'blur' })
+$miBgAcrylic.Add_Click({ Set-BgChoice 'acrylic' })
 $miBgCustom.Add_Click({ Open-Panel })
 $miReshoot.Add_Click({ Restart-Taskbar })
 $miPanel.Add_Click({ Open-Panel })
@@ -264,43 +281,17 @@ function Sync-Config {
 function Invoke-Evaluate {
     Sync-Config
 
-    # 目标文字色：auto 跟随壁纸，white/black 固定
-    $lum = $null
-    if ($script:textMode -eq 'auto') {
-        Ensure-MotionBridge
-        Ensure-WeBridge
-        # 首选：直接量"时钟/托盘背后"那片真实画面
-        $lum = Get-TaskbarBandLuminance
-        if ($null -eq $lum) { $lum = Get-ClockBandLuminance }
-        if ($null -ne $lum) {
-            $script:desiredText = 'black'
-            if ($lum -lt $Threshold) { $script:desiredText = 'white' }
-        } else {
-            # 抓不到画面（远程桌面/任务栏隐藏等）时回退到文件源
-            $src = Get-TargetSource
-            if ($src -and $src.Kind -ne $script:lastKind) {
-                $script:lastKind = $src.Kind
-                $flum = Get-BandLuminance $src.Path
-                if ($null -ne $flum) {
-                    $script:desiredText = 'black'
-                    if ($flum -lt $Threshold) { $script:desiredText = 'white' }
-                }
-            }
-        }
-    } elseif ($script:textMode -eq 'black') {
-        $script:desiredText = 'black'
-    } else {
-        $script:desiredText = 'white'
-    }
-
-    if (-not $script:desiredText) { return }
+    # 文字颜色只走 lib/Sampling.ps1 的 Get-DesiredTextColor（面板/启动同一套判定）
+    $desired = Get-DesiredTextColor $script:textMode
+    if (-not $desired) { return }
+    $script:desiredText = $desired
 
     # 底色和文字颜色一起应用
     Apply-Background $script:bgMode $script:bgColor $script:bgAlpha
-    Apply-TextColor $script:desiredText
+    Apply-TextColor $desired
     try {
         Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ((Get-Date -Format 'HH:mm:ss') +
-            " text=$($script:textMode) bg=$($script:bgMode) lum=$lum desired=$($script:desiredText)")
+            " text=$($script:textMode) bg=$($script:bgMode) desired=$($script:desiredText)")
     } catch { }
 }
 

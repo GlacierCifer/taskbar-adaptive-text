@@ -75,7 +75,8 @@ static std::atomic<uint32_t> g_colorRgb{kNothingToDo};
 static std::atomic<bool> g_dirty{false};
 static std::atomic<InstanceHandle> g_frameHandle{0};
 static std::atomic<InstanceHandle> g_backgroundHandle{0};
-static std::atomic<uint32_t> g_bgArgb{0xFFFFFFFF};
+static std::atomic<int> g_bgMode{0};        // 0=none/原版, 1=solid, 2=acrylic, 3=blur
+static std::atomic<uint32_t> g_bgArgb{0};
 static bool g_bgPainted = false;
 static wf::IInspectable g_origFill{nullptr};
 static wf::IInspectable g_origStroke{nullptr};
@@ -601,21 +602,44 @@ static void InjectTap(PVOID) {
     Log(L"# Inject -> %08X", hr);
 }
 
-static uint32_t ReadBackgroundFile() {
+struct BgSpec {
+    int mode = 0;   // 0=none/原版, 1=solid, 2=acrylic, 3=blur
+    uint32_t argb = 0;
+};
+
+static bool ParseHex8(std::string const& text, size_t hash, uint32_t& out) {
+    if (hash == std::string::npos || hash + 9 > text.size()) {
+        return false;
+    }
+    uint32_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        int hv = HexVal(text[hash + 1 + i]);
+        if (hv < 0) {
+            return false;
+        }
+        v = (v << 4) | (uint32_t)hv;
+    }
+    uint32_t rr = (v >> 24) & 0xFF, gg = (v >> 16) & 0xFF, bb = (v >> 8) & 0xFF, aa = v & 0xFF;
+    out = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+    return true;
+}
+
+static BgSpec ReadBackgroundSpec() {
+    BgSpec spec;
     std::wstring path = ColorFilePath();
     if (path.empty()) {
-        return 0xFFFFFFFF;
+        return spec;
     }
     size_t slash = path.find_last_of(L'\\');
     if (slash == std::wstring::npos) {
-        return 0xFFFFFFFF;
+        return spec;
     }
     path = path.substr(0, slash + 1) + L"taskbar-bg.txt";
 
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return 0xFFFFFFFF;
+        return spec;
     }
     char buf[128]{};
     DWORD read = 0;
@@ -623,23 +647,36 @@ static uint32_t ReadBackgroundFile() {
     CloseHandle(h);
 
     std::string text(buf, read);
-    size_t hash = text.find('#');
-    if (hash == std::string::npos || hash + 9 > text.size()) {
-        return 0xFFFFFFFF;
+    size_t end = text.find_first_of("\r\n\t ");
+    if (end != std::string::npos) {
+        text = text.substr(0, end);
     }
-    uint32_t v = 0;
-    for (int i = 0; i < 8; i++) {
-        int hv = HexVal(text[hash + 1 + i]);
-        if (hv < 0) {
-            return 0xFFFFFFFF;
+    if (text.empty() || text == "normal" || text == "off" || text == "none") {
+        return spec;
+    }
+    if (text == "clear") {
+        spec.mode = 1;
+        spec.argb = 0x00000000;
+        return spec;
+    }
+    if (text.rfind("acrylic:", 0) == 0 || text.rfind("blur:", 0) == 0) {
+        bool acrylic = text.rfind("acrylic:", 0) == 0;
+        size_t hash = text.find('#');
+        uint32_t argb = 0;
+        if (ParseHex8(text, hash, argb)) {
+            spec.mode = acrylic ? 2 : 3;
+            spec.argb = argb;
         }
-        v = (v << 4) | (uint32_t)hv;
+        return spec;
     }
-    // #RRGGBBAA -> 0xAARRGGBB
-    uint32_t rr = (v >> 24) & 0xFF, gg = (v >> 16) & 0xFF, bb = (v >> 8) & 0xFF, aa = v & 0xFF;
-    return (aa << 24) | (rr << 16) | (gg << 8) | bb;
+    size_t hash = text.find('#');
+    uint32_t argb = 0;
+    if (ParseHex8(text, hash, argb)) {
+        spec.mode = 1;
+        spec.argb = argb;
+    }
+    return spec;
 }
-
 // ---------------------------------------------------------------------------
 // apply / restore passes (run on the taskbar UI thread)
 // ---------------------------------------------------------------------------
@@ -670,6 +707,29 @@ static bool WalkTray(com_ptr<Watcher> const& watcher, WalkState& state) {
     return true;
 }
 
+static Media::Brush MakeBackgroundBrush() {
+    uint32_t argb = g_bgArgb.load();
+    wui::Color color;
+    color.A = (uint8_t)((argb >> 24) & 0xFF);
+    color.R = (uint8_t)((argb >> 16) & 0xFF);
+    color.G = (uint8_t)((argb >> 8) & 0xFF);
+    color.B = (uint8_t)(argb & 0xFF);
+
+    int mode = g_bgMode.load();
+    if (mode == 2 || mode == 3) {
+        Media::AcrylicBrush acrylic;
+        acrylic.TintColor(color);
+        double opacity = color.A / 255.0;
+        if (mode == 3) {
+            opacity *= 0.35;  // blur: less tint, more see-through
+        }
+        acrylic.TintOpacity(opacity);
+        acrylic.FallbackColor(color);
+        return acrylic;
+    }
+    return Media::SolidColorBrush{color};
+}
+
 static void PaintBackground(DependencyObject const& node, bool restore, int& painted) {
     winrt::hstring cls;
     try {
@@ -694,13 +754,7 @@ static void PaintBackground(DependencyObject const& node, bool restore, int& pai
                     if (!orig) {
                         orig = rect.Fill();
                     }
-                    uint32_t argb = g_bgArgb.load();
-                    wui::Color color;
-                    color.A = (uint8_t)((argb >> 24) & 0xFF);
-                    color.R = (uint8_t)((argb >> 16) & 0xFF);
-                    color.G = (uint8_t)((argb >> 8) & 0xFF);
-                    color.B = (uint8_t)(argb & 0xFF);
-                    rect.Fill(Media::SolidColorBrush{color});
+                    rect.Fill(MakeBackgroundBrush());
                     painted++;
                 }
             }
@@ -809,7 +863,13 @@ static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& 
     if (state.painted > 0) {
         g_paintedAnything = true;
     }
-    if (g_bgArgb.load() != 0xFFFFFFFF) {
+    if (g_bgMode.load() == 0) {
+        if (g_bgPainted) {
+            int bgPainted = 0;
+            ApplyBackground(watcher, true, bgPainted);
+            g_bgPainted = false;
+        }
+    } else {
         int bgPainted = 0;
         ApplyBackground(watcher, false, bgPainted);
         if (bgPainted > 0) {
@@ -899,8 +959,11 @@ static DWORD WINAPI WorkerThread(LPVOID) {
     g_trayWnd = tray;
 
     g_colorRgb.store(ReadColorFile());
-    g_bgArgb.store(ReadBackgroundFile());
-    Log(L"# injecting, age=%llu", ProcessAgeSeconds());
+    {
+        BgSpec spec = ReadBackgroundSpec();
+        g_bgMode.store(spec.mode);
+        g_bgArgb.store(spec.argb);
+    }    Log(L"# injecting, age=%llu", ProcessAgeSeconds());
     if (!RunFromWindowThread(tray, InjectTap, nullptr)) {
         Log(L"# RunFromWindowThread failed");
         return 0;
@@ -913,9 +976,10 @@ static DWORD WINAPI WorkerThread(LPVOID) {
             break;
         }
 
-        uint32_t bg = ReadBackgroundFile();
-        if (bg != g_bgArgb.load()) {
-            g_bgArgb.store(bg);
+        BgSpec spec = ReadBackgroundSpec();
+        if (spec.mode != g_bgMode.load() || spec.argb != g_bgArgb.load()) {
+            g_bgMode.store(spec.mode);
+            g_bgArgb.store(spec.argb);
             g_dirty.store(true);
         }
 

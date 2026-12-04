@@ -50,6 +50,13 @@ if (Test-Path $helperPath) {
     }
 }
 
+# 卸载前先让 DLL 把颜色/底色还原成系统默认，再删目录
+$bgFile = Join-Path $dst 'taskbar-bg.txt'
+$colorFile = Join-Path $dst 'tray-color.txt'
+if (Test-Path $bgFile) { Set-Content $bgFile -Value 'normal' -NoNewline -Encoding ascii }
+if (Test-Path $colorFile) { Remove-Item $colorFile -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2
+
 # 4. 删安装目录
 if (Test-Path $dst) {
     Remove-Item $dst -Recurse -Force
