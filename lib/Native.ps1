@@ -5,9 +5,13 @@
 
 $TrayColorFile  = Join-Path $Root 'tray-color.txt'
 $TaskbarBgFile  = Join-Path $Root 'taskbar-bg.txt'
-# DLL 文件名带时间戳（升级时旧文件被 explorer 占用也能装新版本）
-$NativeDll      = (Get-ChildItem $Root -Filter 'TaskbarColors*.dll' -ErrorAction SilentlyContinue |
-                   Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+# 按文件名里的时间戳挑最新（zip 解压会保留旧 mtime，不能按 LastWriteTime 排）
+$NativeDll      = (Get-ChildItem $Root -Filter 'TaskbarColors_*.dll' -ErrorAction SilentlyContinue |
+                   Sort-Object Name -Descending | Select-Object -First 1).FullName
+if (-not $NativeDll) {
+    $legacy = Join-Path $Root 'TaskbarColors.dll'
+    if (Test-Path $legacy) { $NativeDll = $legacy }
+}
 $NativeFailFile = Join-Path $Root 'native-failed.flag'
 
 if (-not ('TaInjector' -as [type])) {

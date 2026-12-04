@@ -101,6 +101,7 @@ if (Test-Path $nativeSrc) {
     # 带时间戳：旧的 DLL 可能正被 explorer 占用，同名文件复制不进去
     $dllName = ('TaskbarColors_{0}.dll' -f (Get-Date).ToString('yyMMddHHmmss'))
     Copy-Item $nativeSrc (Join-Path $dst $dllName) -Force
+    (Get-Item (Join-Path $dst $dllName)).LastWriteTime = Get-Date
     # 清掉没被占用的旧版本（还被占用的留给下次重启自动释放）
     Get-ChildItem $dst -Filter 'TaskbarColors*.dll' |
         Where-Object { $_.Name -ne $dllName } |
