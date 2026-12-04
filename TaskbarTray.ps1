@@ -62,6 +62,7 @@ $script:alpha    = [int]$cfg.alpha
 $script:text     = [string]$cfg.text
 $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+$script:enforce  = [bool]$cfg.enforce
 $script:desiredText = $null
 
 function Get-ModeLabel([string]$m) {
@@ -85,9 +86,10 @@ function Update-MenuState {
 
 function Set-AndApply([string]$m) {
     $script:mode = $m
-    $null = Apply-Mode $m $script:color $script:alpha $script:text
+    $null = Apply-Mode $m $script:color $script:alpha $script:text $script:enforce
     $script:lastKind = $null
     $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+$script:enforce  = [bool]$cfg.enforce
     Update-MenuState
 }
 
@@ -154,8 +156,9 @@ $ni.ContextMenuStrip = $menu
 $ni.add_DoubleClick({ Open-Panel })
 
 # 启动时恢复上次模式
-$null = Apply-Mode $script:mode $script:color $script:alpha $script:text
+$null = Apply-Mode $script:mode $script:color $script:alpha $script:text $script:enforce
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+$script:enforce  = [bool]$cfg.enforce
 Update-MenuState
 
 # ---------------------------------------------------------------- 事件驱动
@@ -170,6 +173,7 @@ function Sync-Config {
     if ($stamp -eq $script:cfgStamp) { return }
     $script:cfgStamp = $stamp
     $c = Read-Config
+    $script:enforce = [bool]$c.enforce
     if ([string]$c.mode -ne $script:mode) {
         $script:mode     = [string]$c.mode
         $script:color    = [string]$c.color
@@ -246,7 +250,10 @@ function Ensure-WeBridge {
 $upHandler = [Microsoft.Win32.UserPreferenceChangedEventHandler]{
     param($sender, $e)
     $cat = [string]$e.Category
-    if ($cat -eq 'Desktop' -or $cat -eq 'General' -or $cat -eq 'Color') {
+    if ($cat -eq 'Desktop') {
+        Invoke-Evaluate
+    } elseif (($cat -eq 'General' -or $cat -eq 'Color') -and $script:enforce) {
+        # 只有开了「纠回」才和别的工具抢系统深浅色
         Invoke-Evaluate
     }
 }
