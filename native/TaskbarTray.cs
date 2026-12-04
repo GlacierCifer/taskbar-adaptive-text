@@ -20,7 +20,30 @@ using Microsoft.Win32;
 
 static class P
 {
-    public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskbarAdaptiveText");
+    static string root;
+
+    // 绿色版：exe 同目录有 DLL 就用同目录（配置也在旁边）；否则用 %LOCALAPPDATA%
+    public static string Root
+    {
+        get
+        {
+            if (root != null) return root;
+            string exeDir = Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath);
+            try
+            {
+                if (Directory.GetFiles(exeDir, "TaskbarColors*.dll").Length > 0)
+                {
+                    root = exeDir;
+                    return root;
+                }
+            }
+            catch { }
+            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskbarAdaptiveText");
+            return root;
+        }
+    }
+
+    public static string ConfigPath { get { return Root; } }
     public static readonly string ConfigFile = Path.Combine(Root, "config.json");
     public static readonly string BgFile = Path.Combine(Root, "taskbar-bg.txt");
     public static readonly string ColorFile = Path.Combine(Root, "tray-color.txt");
@@ -614,6 +637,152 @@ static class Accent
     }
 }
 
+static class Setup
+{
+    const string KeyPath = @"SOFTWARE\Microsoft\XAML\Debug";
+
+    public static bool NeedSetup()
+    {
+        try
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(KeyPath))
+            {
+                if (k == null) return true;
+                object v = k.GetValue("DisableCompositionDiag");
+                return v == null || Convert.ToInt32(v) != 1;
+            }
+        }
+        catch { return true; }
+    }
+
+    public static bool TryApply()
+    {
+        try
+        {
+            using (var k = Registry.LocalMachine.CreateSubKey(KeyPath))
+            {
+                k.SetValue("DisableCompositionDiag", 1, RegistryValueKind.DWord);
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+}
+
+static class AutoStart
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string Name = "TaskbarAdaptiveText";
+
+    public static bool Enabled
+    {
+        get
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+                {
+                    return k != null && k.GetValue(Name) != null;
+                }
+            }
+            catch { return false; }
+        }
+    }
+
+    public static void Set(bool on)
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (on) k.SetValue(Name, "\"" + System.Windows.Forms.Application.ExecutablePath + "\"");
+                else k.DeleteValue(Name, false);
+            }
+        }
+        catch { }
+    }
+}
+
+class CustomColorForm : Form
+{
+    Color chosen;
+    NumericUpDown alpha;
+    Panel preview;
+
+    public CustomColorForm(Color initial, int initialAlpha)
+    {
+        chosen = initial;
+        Text = "自定义任务栏颜色";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(320, 150);
+        Font = new Font("Microsoft YaHei UI", 9f);
+
+        preview = new Panel();
+        preview.SetBounds(20, 20, 80, 80);
+        preview.BorderStyle = BorderStyle.FixedSingle;
+        preview.BackColor = initial;
+        Controls.Add(preview);
+
+        var btnColor = new Button();
+        btnColor.Text = "选颜色…";
+        btnColor.SetBounds(120, 24, 90, 28);
+        btnColor.Click += (s, e) =>
+        {
+            using (var dlg = new ColorDialog())
+            {
+                dlg.Color = chosen;
+                dlg.FullOpen = true;
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    chosen = dlg.Color;
+                    preview.BackColor = chosen;
+                    UpdatePreview();
+                }
+            }
+        };
+        Controls.Add(btnColor);
+
+        var lbl = new Label();
+        lbl.Text = "不透明度";
+        lbl.SetBounds(120, 62, 70, 22);
+        Controls.Add(lbl);
+
+        alpha = new NumericUpDown();
+        alpha.Minimum = 0;
+        alpha.Maximum = 100;
+        alpha.Value = Math.Max(0, Math.Min(100, initialAlpha));
+        alpha.SetBounds(195, 60, 60, 24);
+        alpha.ValueChanged += (s, e) => UpdatePreview();
+        Controls.Add(alpha);
+
+        var ok = new Button();
+        ok.Text = "确定";
+        ok.DialogResult = DialogResult.OK;
+        ok.SetBounds(140, 105, 70, 28);
+        Controls.Add(ok);
+
+        var cancel = new Button();
+        cancel.Text = "取消";
+        cancel.DialogResult = DialogResult.Cancel;
+        cancel.SetBounds(220, 105, 70, 28);
+        Controls.Add(cancel);
+
+        AcceptButton = ok;
+        CancelButton = cancel;
+        UpdatePreview();
+    }
+
+    void UpdatePreview()
+    {
+        preview.BackColor = chosen;
+    }
+
+    public Color ChosenColor { get { return chosen; } }
+    public int ChosenAlpha { get { return (int)alpha.Value; } }
+}
 class TrayApp : ApplicationContext
 {
     readonly NotifyIcon ni;
@@ -621,6 +790,7 @@ class TrayApp : ApplicationContext
     readonly ToolStripMenuItem miTextAuto, miTextWhite, miTextBlack;
     readonly ToolStripMenuItem miBgNormal, miBgClear, miBgBlur, miBgAcrylic, miBgCustom;
     readonly ToolStripMenuItem miAccentFollow, miAccentOff;
+    ToolStripMenuItem miAutoStart;
     readonly System.Windows.Forms.Timer guardTimer, wdTimer;
     Cfg cfg;
     ulong lastSig;
@@ -654,7 +824,7 @@ class TrayApp : ApplicationContext
         miBgClear.Click += (s, e) => SetBg("clear");
         miBgBlur.Click += (s, e) => SetBg("blur");
         miBgAcrylic.Click += (s, e) => SetBg("acrylic");
-        miBgCustom.Click += (s, e) => OpenPanel();
+        miBgCustom.Click += (s, e) => ShowCustomColor();
         miBg.DropDownItems.AddRange(new ToolStripItem[] { miBgNormal, miBgClear, miBgBlur, miBgAcrylic, miBgCustom });
         menu.Items.Add(miBg);
 
@@ -672,15 +842,19 @@ class TrayApp : ApplicationContext
         miRefresh.Click += (s, e) => RefreshAll(true);
         menu.Items.Add(miRefresh);
 
-        var miPanel = new ToolStripMenuItem("打开面板");
-        miPanel.Click += (s, e) => OpenPanel();
-        menu.Items.Add(miPanel);
+        miAutoStart = new ToolStripMenuItem("开机自动启动");
+        miAutoStart.Click += (s, e) => ToggleAutoStart();
+        menu.Items.Add(miAutoStart);
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var miAbout = new ToolStripMenuItem("关于 / 卸载");
+        var miAbout = new ToolStripMenuItem("关于");
         miAbout.Click += (s, e) => About();
         menu.Items.Add(miAbout);
+
+        var miUninstall = new ToolStripMenuItem("卸载（清理系统开关）");
+        miUninstall.Click += (s, e) => Uninstall();
+        menu.Items.Add(miUninstall);
 
         var miExit = new ToolStripMenuItem("退出");
         miExit.Click += (s, e) => ExitApp();
@@ -695,7 +869,10 @@ class TrayApp : ApplicationContext
         ni.Text = "任务栏外观";
         ni.ContextMenuStrip = menu;
         ni.Visible = true;
-        ni.DoubleClick += (s, e) => OpenPanel();
+        ni.DoubleClick += (s, e) => { };
+
+        // 首次运行落一份默认配置
+        if (!File.Exists(P.ConfigFile)) cfg.Save();
 
         // 启动：先同步一次并应用
         RefreshAll(true);
@@ -722,6 +899,7 @@ class TrayApp : ApplicationContext
         miBgClear.Checked = cfg.Bg == "clear";
         miBgBlur.Checked = cfg.Bg == "blur";
         miBgAcrylic.Checked = cfg.Bg == "acrylic";
+        miAutoStart.Checked = AutoStart.Enabled;
         miAccentFollow.Checked = cfg.Accent == "follow";
         miAccentOff.Checked = cfg.Accent != "follow";
     }
@@ -749,20 +927,63 @@ class TrayApp : ApplicationContext
         RefreshAll(true);
     }
 
-    void OpenPanel()
+    void ShowCustomColor()
     {
-        try { Process.Start("wscript.exe", "\"" + Path.Combine(P.Root, "TaskbarPanel.vbs") + "\""); }
-        catch { }
+        Color init;
+        try { init = ColorTranslator.FromHtml(cfg.Color); }
+        catch { init = Color.FromArgb(30, 58, 95); }
+        using (var dlg = new CustomColorForm(init, cfg.Alpha))
+        {
+            if (dlg.ShowDialog() != DialogResult.OK) return;
+            cfg.Bg = "solid";
+            cfg.Color = string.Format("#{0:X2}{1:X2}{2:X2}", dlg.ChosenColor.R, dlg.ChosenColor.G, dlg.ChosenColor.B);
+            cfg.Alpha = dlg.ChosenAlpha;
+            cfg.Save();
+            lastSig = 0;
+            RefreshAll(true);
+        }
+    }
+
+    void ToggleAutoStart()
+    {
+        AutoStart.Set(!AutoStart.Enabled);
     }
 
     void About()
     {
-        string msg = "任务栏外观\r\n\r\n作者：竺笋（GlacierCifer）\r\n有 bug 请找作者反馈。\r\n\r\n卸载：运行安装目录里的 uninstall.cmd";
-        var r = MessageBox.Show(msg, "关于", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-        if (r == DialogResult.OK)
+        string msg = "任务栏外观（绿色版）\r\n\r\n作者：竺笋（GlacierCifer）\r\n有 bug 请找作者反馈。\r\n\r\n" +
+                     "卸载：右键菜单「卸载（清理系统开关）」后，删除整个程序文件夹即可。";
+        MessageBox.Show(msg, "关于", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    void Uninstall()
+    {
+        var r = MessageBox.Show("会关闭本程序、取消开机启动，并删除系统里的取色开关（需要一次管理员权限）。\r\n\r\n之后自行删除程序文件夹即可。继续？",
+            "卸载", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (r != DialogResult.Yes) return;
+        AutoStart.Set(false);
+        try
         {
-            // OK 不做任何事（保持与原菜单一致：关于/卸载 只是说明）
+            var psi = new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath, "-unsetup");
+            psi.Verb = "runas";
+            Process.Start(psi);
         }
+        catch { }
+        ExitApp();
+    }
+
+    public static bool RemoveSetup()
+    {
+        try
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\XAML\Debug", true))
+            {
+                if (k == null) return true;
+                k.DeleteValue("DisableCompositionDiag", false);
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     void ExitApp()
@@ -906,8 +1127,42 @@ class TrayApp : ApplicationContext
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        // 绿色版首次运行：需要一次管理员权限写 XAML 调试开关
+        if (args != null && args.Length > 0 && args[0] == "-unsetup")
+        {
+            bool ok = TrayApp.RemoveSetup();
+            MessageBox.Show(ok ? "系统开关已清理。" : "清理失败（需要管理员权限）。", "任务栏外观");
+            return;
+        }
+
+        if (Setup.NeedSetup())
+        {
+            if (!Setup.TryApply())
+            {
+                if (args != null && args.Length > 0 && args[0] == "-setup")
+                {
+                    MessageBox.Show("写入取色模块开关失败。请右键以管理员身份运行一次。", "任务栏外观");
+                    return;
+                }
+                var r = MessageBox.Show(
+                    "首次运行需要一次管理员权限，用于开启任务栏取色的系统开关（只写一个注册表项）。\r\n\r\n现在提权？",
+                    "任务栏外观", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r == DialogResult.Yes)
+                {
+                    try
+                    {
+                        var psi = new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath, "-setup");
+                        psi.Verb = "runas";
+                        Process.Start(psi);
+                    }
+                    catch { }
+                }
+                return;
+            }
+        }
+
         bool created;
         var mutex = new System.Threading.Mutex(true, "TaskbarAdaptiveText.Tray", out created);
         if (!created) return;   // 已经有实例在跑
