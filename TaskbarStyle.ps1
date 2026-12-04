@@ -158,6 +158,12 @@ $form.Controls.Add($lblCredit)
 
 if (-not $TbCfg) {
     $lblStatus.Text = '未检测到 TranslucentTB：深色/浅色/自适应仍可用，自定义底色不可用。'
+
+# 「在任务栏显示强调色」会让 Windows 把任务栏文字锁成浅色，本工具的切换会失效
+$cp = (Get-ItemProperty -Path $Persist -Name ColorPrevalence -ErrorAction SilentlyContinue).ColorPrevalence
+if ($cp -eq 1) {
+    $lblStatus.Text = '⚠ 系统开启了「在任务栏显示强调色」，任务栏文字会被固定为浅色，切换不会生效。请到 设置 → 个性化 → 颜色 → 关闭「在开始菜单和任务栏上显示强调色」。'
+}
 }
 
 $script:customRgb = [string]$cfg.color
