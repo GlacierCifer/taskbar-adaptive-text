@@ -216,7 +216,7 @@ $miAccentOff    = New-Object System.Windows.Forms.ToolStripMenuItem '不修改'
 [void]$menu.Items.Add($miAccent)
 
 [void]$menu.Items.Add('-')
-$miReshoot = New-Object System.Windows.Forms.ToolStripMenuItem '重新取色（重启任务栏）'
+$miReshoot = New-Object System.Windows.Forms.ToolStripMenuItem '重新取色（强制刷新）'
 [void]$menu.Items.Add($miReshoot)
 
 $miPanel = New-Object System.Windows.Forms.ToolStripMenuItem '打开面板'
