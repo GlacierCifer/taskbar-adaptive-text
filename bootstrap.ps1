@@ -17,10 +17,11 @@ $id     = [guid]::NewGuid().ToString('N')
 $zip    = Join-Path $env:TEMP ("tba-$id.zip")
 $dir    = Join-Path $env:TEMP ("tba-$id")
 
+$cacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $urls = @(
-    "https://ghfast.top/https://github.com/$repo/archive/refs/heads/$branch.zip",
-    "https://codeload.github.com/$repo/zip/refs/heads/$branch",
-    "https://github.com/$repo/archive/refs/heads/$branch.zip"
+    "https://codeload.github.com/$repo/zip/refs/heads/$branch`?v=$cacheBust",
+    "https://ghfast.top/https://github.com/$repo/archive/refs/heads/$branch.zip`?v=$cacheBust",
+    "https://github.com/$repo/archive/refs/heads/$branch.zip`?v=$cacheBust"
 )
 
 Write-Host ''
