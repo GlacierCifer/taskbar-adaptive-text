@@ -54,18 +54,20 @@ if ($pkgDir) {
 }
 
 
-# 3b. 卸载自研托盘取色模块（Windhawk mod）
+# 3b. 拆掉自研取色模块（删 XAML 调试键 + 清理旧的 Windhawk mod 注册）
 $helperPath = Join-Path $dst 'TaskbarTextColor.ps1'
 if (Test-Path $helperPath) {
     try {
         Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $helperPath + '"'), '-UninstallTrayMod') | Out-Null
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $helperPath + '"'),
+            '-TeardownNativeColors') | Out-Null
         Start-Sleep -Seconds 3
-        Write-Host '托盘图标取色模块已卸载'
+        Write-Host '取色模块已卸载'
     } catch {
-        Write-Host '托盘图标取色模块卸载失败（需要管理员），可手动删除 HKLM\SOFTWARE\Windhawk\Engine\Mods\taskbar-tray-colors'
+        Write-Host '取色模块卸载失败（需要管理员），可手动删 HKLM\SOFTWARE\Microsoft\XAML\Debug\DisableCompositionDiag'
     }
 }
+
 # 4. 删安装目录
 if (Test-Path $dst) {
     Remove-Item $dst -Recurse -Force

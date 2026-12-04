@@ -282,14 +282,16 @@ if ((Test-TrayMod) -and ((Get-TrayModState) -ne 0)) {
     Set-TrayModEnabled $true | Out-Null
 }
 
-# 自研 mod 现在也管时钟/日期文字颜色；第三方时钟 mod 会和它抢同一个属性，装了就停用一次
-if (Test-TrayMod) {
+# 自研 DLL 现在也管时钟/日期文字颜色；第三方时钟 mod 会抢同一个属性，只要它还启用着就停用一次
+if (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization') {
     try {
         $cm = Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization' -Name Disabled -ErrorAction Stop
         if ([int]$cm.Disabled -eq 0) { Invoke-ElevatedHelper @('-DisableClockMod') | Out-Null }
     } catch { }
 }
 
+# 自研 DLL：不依赖 Windhawk，装了就注进当前 explorer
+Install-NativeColors | Out-Null
 # 崩溃看门狗：取色模块万一让任务栏反复重启，先停掉它，别把 explorer 拖进循环
 $global:TaShellId = 0
 $global:TaShellStart = $null
@@ -323,32 +325,38 @@ $script:shellTimer.Add_Tick({
     $global:TaShellStart = $shellStart
     Write-WdLog ("shell changed id={0} start={1} prevStart={2}" -f $shellProcId, $shellStart, $prevStart)
 
-    if (-not $prevStart) { return }
-    if (($shellStart - $prevStart).TotalSeconds -ge 60) { return }
-    if (-not (Test-TrayMod)) { return }
-    if ((Get-TrayModState) -ne 0) { return }
+    if (-not $prevStart) { Install-NativeColors | Out-Null; return }
 
-    # Tell a genuine crash from a user-initiated restart: only act if the event
-    # log actually has an Application Error for Explorer.EXE.
-    $crashed = $false
-    try {
-        $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error';
-                                            StartTime = (Get-Date).AddSeconds(-120)} -ErrorAction Stop
-        foreach ($e in $ev) {
-            if ($e.Message -like '*Explorer.EXE*') { $crashed = $true; break }
-        }
-    } catch { }
-    if (-not $crashed) {
-        Write-WdLog 'shell restarted without a crash record, keeping the mod on'
+    $quick = (($shellStart - $prevStart).TotalSeconds -lt 60)
+    if (-not $quick) {
+        Write-WdLog "shell restarted normally, re-injecting"
+        Install-NativeColors | Out-Null
         return
     }
 
-    Write-WdLog 'explorer crashed, disabling tray mod to break the loop'
-    Set-TrayModEnabled $false | Out-Null
+    # 快速重启：只有事件日志里确实有 Explorer 的崩溃记录才当成崩溃，人为重启照常注入
+    $crashed = $false
+    try {
+        $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error';
+                                             StartTime = (Get-Date).AddSeconds(-120)} -ErrorAction Stop
+        foreach ($evItem in $ev) {
+            if ($evItem.Message -like '*Explorer.EXE*') { $crashed = $true; break }
+        }
+    } catch { }
+
+    if (-not $crashed) {
+        Write-WdLog "fast restart without a crash record, re-injecting"
+        Install-NativeColors | Out-Null
+        return
+    }
+
+    Write-WdLog "explorer crashed, disabling colors to break the loop"
+    try { Set-Content -Path $NativeFailFile -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding utf8 } catch { }
+    if (Test-TrayMod) { Set-TrayModEnabled $false | Out-Null }
     $script:shellTimer.Stop()
     try {
         $ni.ShowBalloonTip(8000, '任务栏取色已暂停',
-            '检测到任务栏在 1 分钟内连续重启，已停用取色模块以免循环崩溃。重新运行安装程序或重启电脑可恢复。',
+            '检测到任务栏连续崩溃，已停用取色以免循环。删除安装目录里的 native-failed.flag 后重启插件可恢复。',
             [System.Windows.Forms.ToolTipIcon]::Warning)
     } catch { }
 })

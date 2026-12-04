@@ -7,7 +7,9 @@
     [switch]$DisableTrayMod,
     [string]$InstallTrayMod = '',
     [string]$TrayModVersion = '',
-    [switch]$UninstallTrayMod
+    [switch]$UninstallTrayMod,
+    [switch]$SetupNativeColors,
+    [switch]$TeardownNativeColors
 )
 
 # 提权助手：写 Windhawk mod 设置 / 安装自研取色 mod。改完即退，不常驻。
@@ -91,6 +93,33 @@ function Uninstall-TrayMod {
 
 if ($InstallTrayMod)  { Install-TrayMod $InstallTrayMod; exit 0 }
 if ($UninstallTrayMod) { Uninstall-TrayMod; exit 0 }
+
+# ---------------------------------------------------------------- 自研 DLL 的环境准备
+
+$xamlDebug = 'HKLM:\SOFTWARE\Microsoft\XAML\Debug'
+
+if ($SetupNativeColors) {
+    # 自研 DLL 不再靠 hook 伪造 DisableCompositionDiag，改为写一次全局值：
+    # 否则 XAML 的 composition diagnostics 会在多 UI 线程时损坏堆。
+    try {
+        New-Item -Path $xamlDebug -Force | Out-Null
+        Set-ItemProperty -Path $xamlDebug -Name 'DisableCompositionDiag' -Value 1 -Type DWord -ErrorAction Stop
+        Log 'xaml debug key set'
+    } catch { Log ('xaml debug key err: ' + $_.Exception.Message) }
+
+    # 旧的 Windhawk mod 和自研 DLL 抢同一个 TAP，装新版本时清掉
+    Uninstall-TrayMod
+    exit 0
+}
+
+if ($TeardownNativeColors) {
+    try {
+        Remove-ItemProperty -Path $xamlDebug -Name 'DisableCompositionDiag' -ErrorAction SilentlyContinue
+        Log 'xaml debug key cleared'
+    } catch { }
+    Uninstall-TrayMod
+    exit 0
+}
 
 if ($EnableTrayMod -or $DisableTrayMod) {
     Clear-Cooldown

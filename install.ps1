@@ -90,27 +90,24 @@ foreach ($f in @('TaskbarCore.ps1', 'TaskbarStyle.ps1', 'TaskbarTray.ps1',
 }
 
 
-# 2b. 自研托盘取色模块（Windhawk mod）：装了就归我们管，不再依赖 Taskbar Styler
-$modSrc = Get-ChildItem (Join-Path $src 'windhawk') -Filter 'taskbar-tray-colors_*.dll' -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$whModsDir = 'C:\ProgramData\Windhawk\Engine\Mods\64'
-if ($modSrc) {
-    if (-not (Test-Path $whModsDir)) {
-        Write-Host '  ! 未检测到 Windhawk，托盘图标取色模块跳过（时钟文字仍会变色）。' -ForegroundColor Yellow
-    } else {
-        Copy-Item $modSrc.FullName (Join-Path $dst $modSrc.Name) -Force
-        $helperPath = Join-Path $dst 'TaskbarTextColor.ps1'
-        try {
-            Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $helperPath + '"'),
-                '-InstallTrayMod', ('"' + (Join-Path $dst $modSrc.Name) + '"')) | Out-Null
-            Start-Sleep -Seconds 3
-            Write-Host ('  托盘图标取色模块已安装：' + $modSrc.Name)
-        } catch {
-            Write-Host '  ! 安装托盘图标取色模块失败（需要管理员）。' -ForegroundColor Yellow
-        }
+# 2b. 自研取色 DLL（不依赖 Windhawk）：装 DLL + 一次管理员准备
+$nativeSrc = Join-Path $src 'native\TaskbarColors.dll'
+if (Test-Path $nativeSrc) {
+    Copy-Item $nativeSrc (Join-Path $dst 'TaskbarColors.dll') -Force
+    $helperPath = Join-Path $dst 'TaskbarTextColor.ps1'
+    try {
+        Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $helperPath + '"'),
+            '-SetupNativeColors') | Out-Null
+        Start-Sleep -Seconds 3
+        Write-Host '  任务栏取色模块已安装（自研 DLL，不依赖 Windhawk）'
+    } catch {
+        Write-Host '  ! 安装任务栏取色模块失败（需要管理员），文字颜色会退回系统主题。' -ForegroundColor Yellow
     }
+} else {
+    Write-Host '  ! 包内缺少 native\TaskbarColors.dll，跳过取色模块。' -ForegroundColor Yellow
 }
+
 # 保留已有设置；首次安装时可带一份 config.json 过来
 $cfgDst = Join-Path $dst 'config.json'
 $cfgSrc = Join-Path $src 'config.json'

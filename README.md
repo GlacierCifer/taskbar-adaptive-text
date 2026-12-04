@@ -2,7 +2,7 @@
 
 给透明任务栏加自动反色：**壁纸底部暗就用白字，亮就用黑字。**
 
-从 v1.4.0 起，**系统托盘的系统字形图标**（电池、音量、网络、输入法、隐藏图标箭头）也会跟着一起变色——由本仓库自研的 Windhawk mod 完成，不再依赖第三方 Taskbar Styler。
+从 v1.4.0 起，**系统托盘的系统字形图标**（电池、音量、网络、输入法、隐藏图标箭头）也会跟着一起变色——由本仓库自研的 DLL 完成（注入 explorer），不依赖 Windhawk、也不依赖任何第三方 mod。
 
 > ⚠️ 这是第三方插件功能。**有 bug 请反馈给 竺笋（GlacierCifer），不要去打扰 TranslucentTB 的作者。**
 > 本工具不包含、也不修改 TranslucentTB 的代码，只读写它的设置文件。
@@ -79,21 +79,25 @@ TranslucentTB 是原生 Win32 程序，托盘菜单是代码里写死构建的�
 - Windows 11（22H2 及更高版本实测；Windows 10 未验证）
 - PowerShell 5.1（系统自带，不需要额外安装）
 - [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB)（GPL-3.0；安装器会自动装，也可以自己从商店装）
-- [Windhawk](https://windhawk.net/)（当前用作注入器；本仓库随包附带了自己的一个 mod，不需要另外下载）
 
-## 任务栏右端是怎么变色的（自研 mod）
+## 任务栏右端是怎么变色的（自研 DLL）
 
-Windows 没有「改任务栏文字/图标颜色」的公开接口，唯一可行的路是在 explorer 进程里改 XAML 元素的 `Foreground`。本仓库因此自己写了一个很小的 Windhawk mod，**时钟/日期文字和系统托盘图标都由它上色**，不再依赖第三方的 Taskbar Styler 或时钟 mod。
+Windows 没有「改任务栏文字/图标颜色」的公开接口，唯一可行的路是在 explorer 进程里改 XAML 元素的 `Foreground`。本仓库自己写了一个 DLL，由插件注入到 explorer，**时钟/日期文字和系统托盘图标都由它上色**，不依赖 Windhawk，也不依赖任何第三方 mod。
 
 | 项 | 说明 |
 |---|---|
-| 源码 | `windhawk/taskbar-tray-colors.wh.cpp` |
-| 编译产物 | `windhawk/taskbar-tray-colors_1.0.0_*.dll`（安装器会装进 Windhawk） |
+| 源码 | `native/TaskbarColors.cpp` |
+| 编译产物 | `native/TaskbarColors.dll`（安装器复制到安装目录，登录时注入 explorer） |
+| 注入器 | 插件内置（PowerShell + C#，`OpenProcess` + `CreateRemoteThread(LoadLibraryW)`），不需要另装工具 |
 | 颜色来源 | `%LOCALAPPDATA%\TaskbarAdaptiveText\tray-color.txt`，内容是 `#RRGGBB` |
-| 安全设计 | 只在 explorer 启动 12 秒后才注入；树变化回调里不碰 XAML；真正写入放在任务栏 UI 线程的消息循环里；托盘进程会查事件日志，发现任务栏真的崩过就自动停用这个 mod |
+| 安全设计 | 只在 explorer 启动 12 秒后才碰 XAML；树变化回调里不碰 XAML；写入放在任务栏 UI 线程的消息循环里；托盘进程会查事件日志，发现任务栏真的崩过就停用注入（防止崩溃循环） |
 | 覆盖范围 | 时钟/日期、电池（含外框，充电时的绿色电量色保留）、音量/网络/输入法、隐藏图标箭头 |
 
-换颜色**不需要管理员权限**：托盘只改那个文本文件，mod 每秒读一次（1 秒内生效）。
+换颜色**不需要管理员权限**：托盘只改那个文本文件，DLL 每秒读一次（1 秒内生效）。
+
+安装时会写一个系统级调试开关：`HKLM\SOFTWARE\Microsoft\XAML\Debug\DisableCompositionDiag=1`（卸载时删掉）。这是 XAML 自带的开关，用来关掉一个在多 UI 线程下会损坏堆的诊断组件；不写它有概率随机崩任务栏。
+
+> 兼容：`windhawk/` 目录里保留了同一份逻辑的 Windhawk mod 版本，作为**可选兜底**（如果某台机器杀软拦注入，可以改走 Windhawk）。默认安装不再装它。
 
 `windhawk/taskbar-xaml-probe.wh.cpp` 是开发用的探针（只打印任务栏元素类型，不改任何东西），普通用户不需要装。
 
@@ -101,7 +105,7 @@ Windows 没有「改任务栏文字/图标颜色」的公开接口，唯一可�
 
 - **文字与图标只有白/黑两档**：这是按壁纸明暗反色的目的，不是缺功能。
 - **第三方应用的托盘图标改不了**：那些是位图（`Image`），Windows 只允许对系统自带的字形图标（电池/音量/网络/输入法/箭头）改 `Foreground`。
-- 自研取色 mod 依赖 Windhawk；Windhawk 或 explorer 大版本更新后可能需要重新编译 mod（源码在 `windhawk/`，编译脚本同目录）。
+- 自研取色 DLL 是注入 explorer 的，杀软可能误报（本机 Defender 未报）；explorer / Windows 大版本更新后可能需要重新编译（源码和编译脚本在 `native/`）。
 - 自动安装依赖网络；下载失败会退回到「打开商店页面」。
 - 视频壁纸用封面帧判断，播放中不会闪；换壁纸后即时生效（约 0.1 秒）。
 - **默认不抢系统深浅色**：只在换壁纸时改两个 mod 的颜色；面板里勾了「纠回」才会和 PowerToys Light Switch 之类抢。
@@ -114,7 +118,7 @@ Windows 没有「改任务栏文字/图标颜色」的公开接口，唯一可�
 ## 安全与隐私
 
 - 除安装时下载 TranslucentTB 外，**不联网**、无遥测、不采集信息。
-- 改的东西只有：Windhawk 两个 mod 的颜色设置（HKLM，仅颜色）、自研 mod 的颜色文件、TranslucentTB 自己的 `settings.json`。
+- 改的东西只有：自研 DLL 的颜色文件、`HKLM\SOFTWARE\Microsoft\XAML\Debug\DisableCompositionDiag`（XAML 自带诊断开关，卸载时删除）、TranslucentTB 自己的 `settings.json`。
 - 不修改 TranslucentTB 的程序文件，也不碰系统服务/驱动。
 
 ## 署名与许可
