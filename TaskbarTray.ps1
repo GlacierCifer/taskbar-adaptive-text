@@ -30,6 +30,7 @@ $script:alpha    = [int]$cfg.alpha
 $script:text     = [string]$cfg.text
 $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+$script:desiredText = $null
 
 function Get-ModeLabel([string]$m) {
     $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
@@ -147,19 +148,28 @@ $timer.Add_Tick({
         }
     }
 
-    # 2) 自适应：壁纸变了才重新判断亮度
+    # 2) 目标文字色：自适应跟随壁纸，其余模式固定
     if ($script:mode -eq 'auto') {
         $src = Get-TargetSource
         if ($src -and $src.Kind -ne $script:lastKind) {
             $script:lastKind = $src.Kind
             $lum = Get-BandLuminance $src.Path
             if ($null -ne $lum) {
-                $m = 'black'
-                if ($lum -lt $Threshold) { $m = 'white' }
-                Set-TextMode $m
+                $script:desiredText = 'black'
+                if ($lum -lt $Threshold) { $script:desiredText = 'white' }
             }
         }
+    } elseif ($script:mode -eq 'light') {
+        $script:desiredText = 'black'
+    } elseif ($script:mode -eq 'custom') {
+        $script:desiredText = $script:text
+    } else {
+        $script:desiredText = 'white'
     }
+
+    # 3) 外部改过系统深浅色（系统设置、PowerToys Light Switch 等）就纠回来
+    #    Set-TextMode 内部会比对当前值，已经一致时是空操作，不会反复写
+    if ($script:desiredText) { Set-TextMode $script:desiredText }
 })
 $timer.Start()
 
