@@ -385,8 +385,11 @@ function Get-TaskbarBandLuminance {
         $vals = New-Object 'System.Collections.Generic.List[int]'
         $y0 = [Math]::Max(3, [int]($h * 0.18))
         $y1 = [Math]::Max($y0, [int]($h * 0.42))
+        # 只采样右端（时钟/托盘那一块），避免半亮半暗的壁纸把中位数带偏
+        $xStart = [Math]::Max(240, $w - 700)
+        $xEnd = $w - 20
         for ($y = $y0; $y -le $y1; $y += 2) {
-            for ($x = 220; $x -lt ($w - 80); $x += 6) {
+            for ($x = $xStart; $x -lt $xEnd; $x += 4) {
                 $c = $bmp.GetPixel($x, $y)
                 $vals.Add([int](0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B))
             }

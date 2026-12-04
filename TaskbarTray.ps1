@@ -226,8 +226,8 @@ function Invoke-Evaluate {
     if ($script:clockMod) {
         $hex = '#FFFFFF'
         if ($script:desiredText -eq 'black') { $hex = '#000000' }
-        $cur = (Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization\Settings' -Name 'TimeStyle.TextColor' -ErrorAction SilentlyContinue).'TimeStyle.TextColor'
-        if ($cur -ne $hex) { Set-ClockModColor $hex | Out-Null }
+        # 引擎会把外部写入“吃掉”，所以不做去重，事件来了就重写一遍
+        Set-ClockModColor $hex | Out-Null
         return
     }
 
