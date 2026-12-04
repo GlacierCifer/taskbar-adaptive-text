@@ -66,7 +66,6 @@ $script:enforce  = [bool]$cfg.enforce
 $script:desiredText = $null
 $script:lastHex = $null
 $script:clockMod = $false
-$script:stylerReady = $false
 
 function Get-ModeLabel([string]$m) {
     $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
@@ -222,22 +221,8 @@ function Invoke-Evaluate {
 
     if (-not $script:desiredText) { return }
 
-    # 装了 Windhawk 的时钟 mod：只写它的文字颜色，完全不碰系统深浅色
-    $script:clockMod = Test-ClockMod
-    if ($script:clockMod) {
-        $hex = '#FFFFFF'
-        if ($script:desiredText -eq 'black') { $hex = '#000000' }
-        # 引擎会把外部写入“吃掉”，所以不做去重，事件来了就重写一遍
-        if ($script:stylerReady) {
-            Set-ClockModColor $hex | Out-Null
-        } else {
-            Set-ClockModColor $hex -ClockOnly | Out-Null
-        }
-        return
-    }
-
-    # 没有 mod 时退回老办法：切系统深浅色（会连带开始菜单）
-    if ($script:desiredText) { Set-TextMode $script:desiredText }
+    # 统一出口：托盘图标写文件、时钟写 mod 设置；都没有才退回系统深浅色
+    Apply-TextColor $script:desiredText
 }
 
 function Ensure-MotionBridge {
@@ -286,75 +271,78 @@ $cfgBridge.add_Changed({ Invoke-Evaluate })
 # 3) 启动先算一次
 Invoke-Evaluate
 
-# 关机/注销前把 Styler 关掉，避免下次冷启动带着样式启动而把任务栏搞空
-$sessHandler = [Microsoft.Win32.SessionEndingEventHandler]{
-    param($sender, $e)
-    Set-ClockModColor -DisableStyler | Out-Null
-}
-[Microsoft.Win32.SystemEvents]::add_SessionEnding($sessHandler)
-
-# 开机先把 Styler 关掉：冷启动时它和 TranslucentTB 抢任务栏，会把任务栏搞成空白。
-# 等 explorer 稳定后再热启用（社区确认热启用是安全的）。
-$stylerWasOn = $false
+# 旧的 Taskbar Styler 已废弃：升级过来的机器上如果它还被启用，启动时关掉一次
 try {
-    $stylerWasOn = ((Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\windows-11-taskbar-styler' -Name Disabled -ErrorAction Stop).Disabled -eq 0)
+    $st = Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\windows-11-taskbar-styler' -Name Disabled -ErrorAction Stop
+    if ([int]$st.Disabled -eq 0) { Set-ClockModColor -DisableStyler | Out-Null }
 } catch { }
-Set-ClockModColor -DisableStyler | Out-Null
 
-# 自愈：上次是带样式冷启动（断电/强杀），任务栏可能已经空白 —— 重启 explorer 修复
-if ($stylerWasOn) {
-    Start-Sleep -Seconds 2
-    if (-not (Test-TaskbarClock)) {
-        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 3
-        Start-Process 'explorer.exe'
-        Start-Sleep -Seconds 8
-        try {
-            $pfn = (Get-AppxPackage *TranslucentTB* | Select-Object -First 1).PackageFamilyName
-            if ($pfn) {
-                Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 1
-                Start-Process 'explorer.exe' -ArgumentList "shell:AppsFolder\$pfn!TranslucentTB"
-            }
-        } catch { }
+# 自研托盘取色 mod 装了就该常开：颜色由文件驱动，不用按会话反复启停
+if ((Test-TrayMod) -and ((Get-TrayModState) -ne 0)) {
+    Set-TrayModEnabled $true | Out-Null
+}
+
+# 崩溃看门狗：取色模块万一让任务栏反复重启，先停掉它，别把 explorer 拖进循环
+$global:TaShellId = 0
+$global:TaShellStart = $null
+
+$wdLog = Join-Path $env:TEMP 'textcolor-watchdog.log'
+function Write-WdLog([string]$m) {
+    try { Add-Content -Path $wdLog -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) } catch { }
+}
+
+$p0 = Get-ShellExplorerProcess
+if ($p0) {
+    $global:TaShellId = [int]$p0.Id
+    $global:TaShellStart = $p0.StartTime
+    $p0.Dispose()
+}
+Write-WdLog ("watchdog start shellId={0} start={1}" -f $global:TaShellId, $global:TaShellStart)
+
+$script:shellTimer = New-Object System.Windows.Forms.Timer
+$script:shellTimer.Interval = 5000
+$script:shellTimer.Add_Tick({
+    $p = Get-ShellExplorerProcess
+    if (-not $p) { return }
+    $shellProcId = [int]$p.Id
+    $shellStart = $p.StartTime
+    $p.Dispose()
+
+    if ($shellProcId -eq $global:TaShellId) { return }
+
+    $prevStart = $global:TaShellStart
+    $global:TaShellId = $shellProcId
+    $global:TaShellStart = $shellStart
+    Write-WdLog ("shell changed id={0} start={1} prevStart={2}" -f $shellProcId, $shellStart, $prevStart)
+
+    if (-not $prevStart) { return }
+    if (($shellStart - $prevStart).TotalSeconds -ge 60) { return }
+    if (-not (Test-TrayMod)) { return }
+    if ((Get-TrayModState) -ne 0) { return }
+
+    # Tell a genuine crash from a user-initiated restart: only act if the event
+    # log actually has an Application Error for Explorer.EXE.
+    $crashed = $false
+    try {
+        $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error';
+                                            StartTime = (Get-Date).AddSeconds(-120)} -ErrorAction Stop
+        foreach ($e in $ev) {
+            if ($e.Message -like '*Explorer.EXE*') { $crashed = $true; break }
+        }
+    } catch { }
+    if (-not $crashed) {
+        Write-WdLog 'shell restarted without a crash record, keeping the mod on'
+        return
     }
-}
-# 热启用 Styler 的安全流程：登录后等稳定 → 检查 → 启用 → 再检查。
-# 任何一次失败都会禁用 Styler、重启 explorer 修复，并写下失败标记，之后不再自动尝试。
-$script:stylerFailFlag = Join-Path $Root 'styler-failed.flag'
 
-function Disable-StylerForGood {
-    Set-ClockModColor -DisableStyler | Out-Null
-    try { Set-Content -Path $script:stylerFailFlag -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding utf8 } catch { }
-    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 3
-    Start-Process 'explorer.exe'
-    $script:stylerReady = $false
-}
-
-function Start-StylerVerify {
-    $script:verifyTimer = New-Object System.Windows.Forms.Timer
-    $script:verifyTimer.Interval = 8000
-    $script:verifyTimer.Add_Tick({
-        $script:verifyTimer.Stop()
-        if (Test-TaskbarClock) { return }
-        Disable-StylerForGood
-    })
-    $script:verifyTimer.Start()
-}
-
-if (-not (Test-Path $script:stylerFailFlag)) {
-    $script:enableTimer = New-Object System.Windows.Forms.Timer
-    $script:enableTimer.Interval = 25000
-    $script:enableTimer.Add_Tick({
-        $script:enableTimer.Stop()
-        if (-not (Test-TaskbarClock)) { Disable-StylerForGood; return }
-        Set-ClockModColor -EnableStyler | Out-Null
-        $script:stylerReady = $true
-        Invoke-Evaluate
-        Start-StylerVerify
-    })
-    $script:enableTimer.Start()
-}
-
+    Write-WdLog 'explorer crashed, disabling tray mod to break the loop'
+    Set-TrayModEnabled $false | Out-Null
+    $script:shellTimer.Stop()
+    try {
+        $ni.ShowBalloonTip(8000, '任务栏取色已暂停',
+            '检测到任务栏在 1 分钟内连续重启，已停用取色模块以免循环崩溃。重新运行安装程序或重启电脑可恢复。',
+            [System.Windows.Forms.ToolTipIcon]::Warning)
+    } catch { }
+})
+$script:shellTimer.Start()
 [System.Windows.Forms.Application]::Run()

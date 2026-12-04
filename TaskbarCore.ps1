@@ -283,6 +283,8 @@ public class DeskBandNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out WR r);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, ref int pid);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     public struct WR { public int Left, Top, Right, Bottom; }
     public static string Cls(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
@@ -293,6 +295,16 @@ public class DeskBandNative {
     }
 }
 "@
+}
+
+function Get-ShellExplorerProcess {
+    # 任务栏窗口属于哪个 explorer 进程（= 当前的 shell），崩溃监测用
+    $tb = [DeskBandNative]::FindWindow('Shell_TrayWnd', $null)
+    if ($tb -eq [IntPtr]::Zero) { return $null }
+    $procId = 0
+    [void][DeskBandNative]::GetWindowThreadProcessId($tb, [ref]$procId)
+    if ($procId -le 0) { return $null }
+    return (Get-Process -Id $procId -ErrorAction SilentlyContinue)
 }
 
 function Get-ClockBandLuminance {
@@ -423,16 +435,12 @@ function Test-TaskbarClock {
         return $true   # 检测失败时不要误触发修复
     }
 }
-function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler, [switch]$EnableStyler) {
-    # 以管理员身份拉起一次性助手去写 Windhawk 设置（HKLM 需要提权）
+function Invoke-ElevatedHelper([string[]]$ExtraArgs) {
+    # 以管理员身份拉起一次性助手（HKLM 需要提权），改完即退
     $helper = Join-Path $Root 'TaskbarTextColor.ps1'
     if (-not (Test-Path $helper)) { return $false }
     $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-              '-File', ('"' + $helper + '"'))
-    if ($Color) { $args += @('-Color', $Color) }
-    if ($ClockOnly) { $args += '-ClockOnly' }
-    if ($DisableStyler) { $args += '-DisableStyler' }
-    if ($EnableStyler) { $args += '-EnableStyler' }
+              '-File', ('"' + $helper + '"')) + $ExtraArgs
     try {
         Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $args | Out-Null
         return $true
@@ -440,14 +448,81 @@ function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$Dis
         return $false
     }
 }
-function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
-    switch ($m) {
-        'dark'   { Set-TbColor $null; Set-TextMode 'white' }
-        'light'  { Set-TbColor $null; Set-TextMode 'black' }
-        'auto'   { Set-TbColor $null; $tm = Get-AutoTextMode; if ($tm) { Set-TextMode $tm } }
-        'custom' { Set-TbColor (Get-Hex8 $c $a); Set-TextMode $t }
-        default  { $m = 'auto'; Set-TbColor $null; $tm = Get-AutoTextMode; if ($tm) { Set-TextMode $tm } }
+
+function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler) {
+    $extra = @()
+    if ($Color) { $extra += @('-Color', $Color) }
+    if ($ClockOnly) { $extra += '-ClockOnly' }
+    if ($DisableStyler) { $extra += '-DisableStyler' }
+    return (Invoke-ElevatedHelper $extra)
+}
+
+# ------------------------------------------------ 托盘图标取色（自研 Windhawk mod）
+
+$TrayColorFile = Join-Path $Root 'tray-color.txt'
+$TrayModKey    = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-tray-colors'
+
+function Test-TrayMod {
+    # 自研 mod 是否已安装（没装就只控时钟，不影响其他功能）
+    return (Test-Path $TrayModKey)
+}
+
+function Get-TrayModState {
+    # 0 = 启用，1 = 禁用，$null = 未安装
+    if (-not (Test-Path $TrayModKey)) { return $null }
+    try { return [int](Get-ItemProperty $TrayModKey -Name Disabled -ErrorAction Stop).Disabled }
+    catch { return 1 }
+}
+
+function Set-TrayModEnabled([bool]$Enabled) {
+    $flag = '-DisableTrayMod'
+    if ($Enabled) { $flag = '-EnableTrayMod' }
+    return (Invoke-ElevatedHelper @($flag))
+}
+
+function Set-TrayColorFile([string]$Hex) {
+    # 托盘图标颜色走文件：换颜色不需要管理员，也就不用每次换壁纸都弹提权
+    if ($Hex -notmatch '^#[0-9A-Fa-f]{6}$') { return $false }
+    $Hex = $Hex.ToUpper()
+    try {
+        $cur = ''
+        if (Test-Path $TrayColorFile) { $cur = (Get-Content $TrayColorFile -Raw -ErrorAction SilentlyContinue) }
+        if ($cur) { $cur = $cur.Trim() }
+        if ($cur -ieq $Hex) { return $true }
+        Set-Content -Path $TrayColorFile -Value $Hex -NoNewline -Encoding ascii
+        return $true
+    } catch { return $false }
+}
+
+function Apply-TextColor([string]$Desired) {
+    # 文字/图标颜色的唯一出口：托盘图标写文件，时钟写 mod 设置；
+    # 两个 Windhawk mod 都不在时才退回改系统深浅色（会连带开始菜单）。
+    if (-not $Desired) { return }
+    $hex = '#FFFFFF'
+    if ($Desired -eq 'black') { $hex = '#000000' }
+    Set-TrayColorFile $hex | Out-Null
+    if (Test-ClockMod) {
+        Set-ClockModColor $hex | Out-Null
+        return
     }
+    Set-TextMode $Desired
+}
+
+function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
+    if ($m -notin @('dark', 'light', 'auto', 'custom')) { $m = 'auto' }
+    if ($m -eq 'custom') { Set-TbColor (Get-Hex8 $c $a) } else { Set-TbColor $null }
+
     Save-Config $m $c $a $t $enforce
+
+    $desired = 'white'
+    if ($m -eq 'light') {
+        $desired = 'black'
+    } elseif ($m -eq 'auto') {
+        $tm = Get-AutoTextMode
+        if ($tm) { $desired = $tm }
+    } elseif ($m -eq 'custom') {
+        $desired = $t
+    }
+    Apply-TextColor $desired
     return $m
 }

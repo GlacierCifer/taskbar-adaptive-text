@@ -126,7 +126,7 @@ $rbBlackText.Size = New-Object System.Drawing.Size(80, 24)
 $grp.Controls.Add($rbBlackText)
 
 $lblWarn = New-Object System.Windows.Forms.Label
-$lblWarn.Text = '文字颜色只能白/黑两档：Windows 没有对外接口，这不是本工具的偷懒。'
+$lblWarn.Text = '文字与系统托盘图标都跟随壁纸明暗切换（白/黑两档）。第三方应用的托盘图标是位图，Windows 不允许改色，这是系统限制。'
 $lblWarn.Location = New-Object System.Drawing.Point(14, 176)
 $lblWarn.Size = New-Object System.Drawing.Size(384, 36)
 $lblWarn.ForeColor = [System.Drawing.Color]::Gray
