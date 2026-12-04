@@ -143,7 +143,7 @@ Windows 的深色/浅色模式会保持在卸载时的状态，可在 `设置 > 
 ## 原理（三句话）
 
 1. 改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`（0 = 深色/白字，1 = 浅色/黑字），再向所有顶层窗口广播 `WM_SETTINGCHANGE` + `ImmersiveColorSet`，shell 立刻重绘任务栏，**不用重启资源管理器**。
-2. 自适应：取当前壁纸底部 3% 的平均亮度，阈值 140 决定白/黑。装了 MotionWallpaper 时优先读它当前壁纸的封面帧，否则读 Windows 壁纸文件。
+2. 自适应：取当前壁纸底部 3% 的平均亮度，阈值 140 决定白/黑。取源顺序：**Wallpaper Engine 在跑** → 用它 `config.json` 里选中的壁纸项目内的 `preview` 缩略图；**MotionWallpaper 在跑** → 用它生成的封面帧；都没跑 → 读 Windows 壁纸文件。
 3. 自定义底色：改写 TranslucentTB 的 `settings.json` 里 `desktop_appearance` 的 `accent` / `color`（格式是 `#RRGGBBAA`，alpha 在**末尾**），然后重启 TB 让它重新读配置——TB 没有 IPC 也没有 CLI，只在启动时读配置。
 
 ## 已知限制
