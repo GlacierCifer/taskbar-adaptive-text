@@ -423,7 +423,7 @@ function Test-TaskbarClock {
         return $true   # 检测失败时不要误触发修复
     }
 }
-function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler) {
+function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$DisableStyler, [switch]$EnableStyler) {
     # 以管理员身份拉起一次性助手去写 Windhawk 设置（HKLM 需要提权）
     $helper = Join-Path $Root 'TaskbarTextColor.ps1'
     if (-not (Test-Path $helper)) { return $false }
@@ -432,6 +432,7 @@ function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$Dis
     if ($Color) { $args += @('-Color', $Color) }
     if ($ClockOnly) { $args += '-ClockOnly' }
     if ($DisableStyler) { $args += '-DisableStyler' }
+    if ($EnableStyler) { $args += '-EnableStyler' }
     try {
         Start-Process 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $args | Out-Null
         return $true

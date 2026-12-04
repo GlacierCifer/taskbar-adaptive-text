@@ -319,32 +319,42 @@ if ($stylerWasOn) {
         } catch { }
     }
 }
-# 等 explorer + TranslucentTB 稳定后热启用，启用后再验一次；失败就退回只控文字。
+# 热启用 Styler 的安全流程：登录后等稳定 → 检查 → 启用 → 再检查。
+# 任何一次失败都会禁用 Styler、重启 explorer 修复，并写下失败标记，之后不再自动尝试。
+$script:stylerFailFlag = Join-Path $Root 'styler-failed.flag'
+
+function Disable-StylerForGood {
+    Set-ClockModColor -DisableStyler | Out-Null
+    try { Set-Content -Path $script:stylerFailFlag -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding utf8 } catch { }
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    Start-Process 'explorer.exe'
+    $script:stylerReady = $false
+}
+
 function Start-StylerVerify {
     $script:verifyTimer = New-Object System.Windows.Forms.Timer
     $script:verifyTimer.Interval = 8000
     $script:verifyTimer.Add_Tick({
         $script:verifyTimer.Stop()
         if (Test-TaskbarClock) { return }
-        # 任务栏又被搞空了：禁用 Styler、重启 explorer 修复，本次会话不再尝试
-        Set-ClockModColor -DisableStyler | Out-Null
-        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 3
-        Start-Process 'explorer.exe'
-        $script:stylerReady = $false
+        Disable-StylerForGood
     })
     $script:verifyTimer.Start()
 }
 
-$script:enableTimer = New-Object System.Windows.Forms.Timer
-$script:enableTimer.Interval = 25000
-$script:enableTimer.Add_Tick({
-    $script:enableTimer.Stop()
-    if (-not (Test-TaskbarClock)) { Start-StylerVerify; return }
-    $script:stylerReady = $true
-    Invoke-Evaluate
-    Start-StylerVerify
-})
-$script:enableTimer.Start()
+if (-not (Test-Path $script:stylerFailFlag)) {
+    $script:enableTimer = New-Object System.Windows.Forms.Timer
+    $script:enableTimer.Interval = 25000
+    $script:enableTimer.Add_Tick({
+        $script:enableTimer.Stop()
+        if (-not (Test-TaskbarClock)) { Disable-StylerForGood; return }
+        Set-ClockModColor -EnableStyler | Out-Null
+        $script:stylerReady = $true
+        Invoke-Evaluate
+        Start-StylerVerify
+    })
+    $script:enableTimer.Start()
+}
 
 [System.Windows.Forms.Application]::Run()
