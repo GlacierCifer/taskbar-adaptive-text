@@ -495,19 +495,19 @@ function Set-TrayColorFile([string]$Hex) {
 }
 
 function Apply-TextColor([string]$Desired) {
-    # 文字/图标颜色的唯一出口：托盘图标写文件，时钟写 mod 设置；
-    # 两个 Windhawk mod 都不在时才退回改系统深浅色（会连带开始菜单）。
+    # 颜色唯一出口：自研 mod 同时管时钟/日期文字和托盘图标，换色只写一个文件。
+    # 没装自研 mod 时才退：时钟 mod -> 系统深浅色。
     if (-not $Desired) { return }
     $hex = '#FFFFFF'
     if ($Desired -eq 'black') { $hex = '#000000' }
     Set-TrayColorFile $hex | Out-Null
+    if (Test-TrayMod) { return }
     if (Test-ClockMod) {
         Set-ClockModColor $hex | Out-Null
         return
     }
     Set-TextMode $Desired
 }
-
 function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
     if ($m -notin @('dark', 'light', 'auto', 'custom')) { $m = 'auto' }
     if ($m -eq 'custom') { Set-TbColor (Get-Hex8 $c $a) } else { Set-TbColor $null }

@@ -2,6 +2,7 @@
     [string]$Color = '',
     [switch]$ClockOnly,
     [switch]$DisableStyler,
+    [switch]$DisableClockMod,
     [switch]$EnableTrayMod,
     [switch]$DisableTrayMod,
     [string]$InstallTrayMod = '',
@@ -113,6 +114,19 @@ if ($DisableStyler) {
             Set-ItemProperty -Path $styleKey -Name Disabled -Value 1 -Type DWord -ErrorAction Stop
             Log 'styler disabled'
         } catch { Log ('disable err: ' + $_.Exception.Message) }
+    }
+    exit 0
+}
+
+# ------------------------------------------------- 第三方时钟 mod（颜色已收进自研 mod）
+
+if ($DisableClockMod) {
+    if (Test-Path $clockKey) {
+        try {
+            Set-ItemProperty -Path $clockKey -Name Disabled -Value 1 -Type DWord -ErrorAction Stop
+            Set-ItemProperty -Path $clockKey -Name SettingsChangeTime -Value $now -Type DWord -ErrorAction SilentlyContinue
+            Log 'clock mod disabled'
+        } catch { Log ('clock disable err: ' + $_.Exception.Message) }
     }
     exit 0
 }

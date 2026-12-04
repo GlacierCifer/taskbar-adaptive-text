@@ -44,6 +44,7 @@ How it works:
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.h>
 
 #include <atomic>
@@ -192,7 +193,85 @@ struct WalkState {
     int painted = 0;
 };
 
-static void WalkElement(DependencyObject const& node, WalkState& state, int depth, bool inTrayGlyph) {
+static std::wstring BrushText(Media::Brush const& brush) {
+    if (!brush) {
+        return L"-";
+    }
+    try {
+        if (auto solid = brush.try_as<Media::SolidColorBrush>()) {
+            auto c = solid.Color();
+            wchar_t buf[48];
+            wsprintfW(buf, L"#%02X%02X%02X/a%02X", c.R, c.G, c.B, c.A);
+            return buf;
+        }
+    } catch (...) {
+    }
+    return L"<brush>";
+}
+
+static void DumpTree(DependencyObject const& node, int depth) {
+    if (depth > 30) {
+        return;
+    }
+    winrt::hstring cls;
+    try {
+        cls = winrt::get_class_name(node);
+    } catch (...) {
+        return;
+    }
+    std::wstring line((size_t)depth * 2, L' ');
+    line += SV(cls);
+    try {
+        if (auto fe = node.try_as<FrameworkElement>(); fe && !fe.Name().empty()) {
+            line += L" #";
+            line += SV(fe.Name());
+        }
+    } catch (...) {
+    }
+    try {
+        if (auto shape = node.try_as<Shapes::Shape>()) {
+            line += L" fill=";
+            line += BrushText(shape.Fill());
+            line += L" stroke=";
+            line += BrushText(shape.Stroke());
+        }
+    } catch (...) {
+    }
+    try {
+        if (auto border = node.try_as<Controls::Border>()) {
+            line += L" bg=";
+            line += BrushText(border.Background());
+            line += L" border=";
+            line += BrushText(border.BorderBrush());
+        }
+    } catch (...) {
+    }
+    try {
+        if (auto tb = node.try_as<Controls::TextBlock>()) {
+            line += L" fg=";
+            line += BrushText(tb.Foreground());
+            line += L" text=";
+            line += SV(tb.Text());
+        }
+    } catch (...) {
+    }
+    Log(L"%s", line.c_str());
+
+    int childCount = 0;
+    try {
+        childCount = Media::VisualTreeHelper::GetChildrenCount(node);
+    } catch (...) {
+        return;
+    }
+    for (int i = 0; i < childCount; i++) {
+        try {
+            DumpTree(Media::VisualTreeHelper::GetChild(node, i), depth + 1);
+        } catch (...) {
+        }
+    }
+}
+
+static void WalkElement(DependencyObject const& node, WalkState& state, int depth) {
     if (depth > 40 || state.visited > 6000) {
         return;
     }
@@ -205,10 +284,6 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
         return;
     }
 
-    bool glyphScope = inTrayGlyph;
-    if (EndsWithA(cls, L".ChevronIconView") || EndsWithA(cls, L".IconView")) {
-        glyphScope = true;
-    }
 
     try {
         if (EqualsA(cls, L"Windows.UI.Xaml.Controls.TextBlock")) {
@@ -217,7 +292,32 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
                 wchar_t const* name = tb.Name().c_str();
                 bool isInner = _wcsicmp(name, L"InnerTextBlock") == 0;
                 bool isBatteryText = _wcsicmp(name, L"BatteryTextBlock") == 0;
+                bool isClockText = _wcsicmp(name, L"TimeInnerTextBlock") == 0 ||
+                                   _wcsicmp(name, L"DateInnerTextBlock") == 0;
                 bool paint = false;
+
+                // The battery glyph is two anonymous TextBlocks stacked in
+                // BatteryGlyphGrid: one white outline, one battery-level glyph
+                // that the shell paints green while charging. Color the outline
+                // only, otherwise the charge color would be flattened.
+                if (!isInner && !isBatteryText && !isClockText) {
+                    try {
+                        auto parent = Media::VisualTreeHelper::GetParent(tb.as<DependencyObject>());
+                        auto parentFe = parent ? parent.try_as<FrameworkElement>() : nullptr;
+                        if (parentFe && _wcsicmp(parentFe.Name().c_str(), L"BatteryGlyphGrid") == 0) {
+                            bool grayscale = true;
+                            auto fg = tb.Foreground();
+                            if (auto solid = fg ? fg.try_as<Media::SolidColorBrush>() : nullptr) {
+                                auto c = solid.Color();
+                                grayscale = (c.R > c.G ? c.R - c.G : c.G - c.R) < 8 &&
+                                            (c.G > c.B ? c.G - c.B : c.B - c.G) < 8 &&
+                                            (c.R > c.B ? c.R - c.B : c.B - c.R) < 8;
+                            }
+                            paint = grayscale;
+                        }
+                    } catch (...) {
+                    }
+                }
                 if (isInner) {
                     // Only the "Base" layer of SystemTray.AdaptiveTextBlock is
                     // the visible glyph; Underlay/AccentOverlay are contrast
@@ -236,7 +336,7 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
                         }
                     } catch (...) {
                     }
-                } else if (isBatteryText) {
+                } else if (isBatteryText || isClockText) {
                     paint = true;
                 }
 
@@ -249,7 +349,7 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
                     state.painted++;
                 }
             }
-        } else if (glyphScope && EndsWithA(cls, L".FontIcon")) {
+        } else if (EndsWithA(cls, L".FontIcon")) {
             auto fi = node.try_as<Controls::FontIcon>();
             if (fi && !state.clear) {
                 fi.Foreground(state.brush);
@@ -267,7 +367,7 @@ static void WalkElement(DependencyObject const& node, WalkState& state, int dept
     }
     for (int i = 0; i < childCount; i++) {
         try {
-            WalkElement(Media::VisualTreeHelper::GetChild(node, i), state, depth + 1, glyphScope);
+            WalkElement(Media::VisualTreeHelper::GetChild(node, i), state, depth + 1);
         } catch (...) {
         }
     }
@@ -550,7 +650,7 @@ static bool WalkTray(com_ptr<Watcher> const& watcher, WalkState& state) {
         return false;
     }
     try {
-        WalkElement(frameFe.as<DependencyObject>(), state, 0, false);
+        WalkElement(frameFe.as<DependencyObject>(), state, 0);
     } catch (...) {
     }
     return true;
@@ -582,6 +682,30 @@ static void ApplyPass(PVOID) {
 
     if (!WalkTray(watcher, state)) {
         return;
+    }
+    {
+        // One-shot structural dump, handy when the taskbar layout changes.
+        WCHAR dumpPath[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, dumpPath);
+        if (n) {
+            lstrcatW(dumpPath, L"taskbar-tray-dump.txt");
+            if (GetFileAttributesW(dumpPath) == INVALID_FILE_ATTRIBUTES) {
+                Log(L"# dumping tree");
+                InstanceHandle fh = g_frameHandle.load();
+                try {
+                    auto fo = watcher->FromHandle(fh);
+                    if (auto fe = fo.try_as<FrameworkElement>()) {
+                        DumpTree(fe.as<DependencyObject>(), 0);
+                    }
+                } catch (...) {
+                }
+                HANDLE h = CreateFileW(dumpPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h != INVALID_HANDLE_VALUE) {
+                    CloseHandle(h);
+                }
+            }
+        }
     }
     if (state.painted > 0) {
         g_paintedAnything = true;

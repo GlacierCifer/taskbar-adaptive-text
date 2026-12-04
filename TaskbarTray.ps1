@@ -282,6 +282,14 @@ if ((Test-TrayMod) -and ((Get-TrayModState) -ne 0)) {
     Set-TrayModEnabled $true | Out-Null
 }
 
+# 自研 mod 现在也管时钟/日期文字颜色；第三方时钟 mod 会和它抢同一个属性，装了就停用一次
+if (Test-TrayMod) {
+    try {
+        $cm = Get-ItemProperty 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization' -Name Disabled -ErrorAction Stop
+        if ([int]$cm.Disabled -eq 0) { Invoke-ElevatedHelper @('-DisableClockMod') | Out-Null }
+    } catch { }
+}
+
 # 崩溃看门狗：取色模块万一让任务栏反复重启，先停掉它，别把 explorer 拖进循环
 $global:TaShellId = 0
 $global:TaShellStart = $null
