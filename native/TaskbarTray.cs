@@ -233,31 +233,50 @@ static class Injector
     static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr GetModuleHandle(string name);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    // GetProcAddress 只有 ANSI 版；写成 CharSet.Unicode 会查不到导出（返回 NULL）
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, EntryPoint = "GetProcAddress")]
     static extern IntPtr GetProcAddress(IntPtr module, string name);
+    [DllImport("kernel32.dll")]
+    static extern bool GetExitCodeThread(IntPtr thread, out uint exitCode);
+    [DllImport("kernel32.dll")]
+    static extern bool VirtualFreeEx(IntPtr proc, IntPtr addr, UIntPtr size, uint type);
 
     public static string Inject(int pid, string dllPath)
     {
         IntPtr proc = OpenProcess(PROCESS_ALL_ACCESS, false, pid);
         if (proc == IntPtr.Zero) return "open-failed";
+        IntPtr mem = IntPtr.Zero;
         try
         {
             byte[] path = Encoding.Unicode.GetBytes(dllPath + "\0");
-            IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (uint)path.Length, MEM_COMMIT | MEM_RESERVE, PAGE_RW);
+            mem = VirtualAllocEx(proc, IntPtr.Zero, (uint)path.Length, MEM_COMMIT | MEM_RESERVE, PAGE_RW);
             if (mem == IntPtr.Zero) return "alloc-failed";
             uint written;
             if (!WriteProcessMemory(proc, mem, path, (uint)path.Length, out written)) return "write-failed";
 
             IntPtr k32 = GetModuleHandle("kernel32.dll");
+            if (k32 == IntPtr.Zero) return "no-kernel32";
             IntPtr loadLibrary = GetProcAddress(k32, "LoadLibraryW");
+            // 拿不到 LoadLibraryW 就绝不能建远程线程：起始地址 0 会让目标进程 CFG 快速失败
+            if (loadLibrary == IntPtr.Zero) return "no-loadlibrary";
+
             uint tid;
             IntPtr thread = CreateRemoteThread(proc, IntPtr.Zero, 0, loadLibrary, mem, 0, out tid);
             if (thread == IntPtr.Zero) return "thread-failed";
-            WaitForSingleObject(thread, 10000);
-            CloseHandle(thread);
+            try
+            {
+                if (WaitForSingleObject(thread, 10000) == 0x102) return "thread-timeout";
+                uint exit;
+                if (GetExitCodeThread(thread, out exit) && exit == 0) return "loadlibrary-failed";
+            }
+            finally { CloseHandle(thread); }
             return "ok";
         }
-        finally { CloseHandle(proc); }
+        finally
+        {
+            if (mem != IntPtr.Zero) VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000);
+            CloseHandle(proc);
+        }
     }
 
     public static bool IsLoaded(int pid, string pattern)
@@ -797,6 +816,9 @@ class TrayApp : ApplicationContext
     Cfg cfg;
     ulong lastSig;
     int shellId, injectFails;
+    int shellRestarts;
+    DateTime restartWindow = DateTime.MinValue;
+    bool nativeFailed;
     DateTime shellStart = DateTime.MinValue;
 
     public TrayApp()
@@ -841,7 +863,13 @@ class TrayApp : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
 
         var miRefresh = new ToolStripMenuItem("重新取色（强制刷新）");
-        miRefresh.Click += (s, e) => RefreshAll(true);
+        miRefresh.Click += (s, e) =>
+        {
+            nativeFailed = false;
+            shellRestarts = 0;
+            try { File.Delete(Path.Combine(P.Root, "native-failed.flag")); } catch { }
+            RefreshAll(true);
+        };
         menu.Items.Add(miRefresh);
 
         miAutoStart = new ToolStripMenuItem("开机自动启动");
@@ -1082,6 +1110,7 @@ class TrayApp : ApplicationContext
     // ------------------------------------------------------------ 注入/看门狗
     void EnsureInjected()
     {
+        if (nativeFailed) return;
         string dll = P.DllPath();
         if (dll == null) return;
         int pid = Win32.ShellPid();
@@ -1105,8 +1134,31 @@ class TrayApp : ApplicationContext
                 shellId = pid;
                 shellStart = start;
                 injectFails = 0;
-                EnsureInjected();
-                RefreshAll(true);
+
+                // 熔断：60 秒内 explorer 重启两次说明有问题，别再继续注入（避免崩溃循环）
+                if (restartWindow == DateTime.MinValue || (DateTime.Now - restartWindow).TotalSeconds > 60)
+                {
+                    restartWindow = DateTime.Now;
+                    shellRestarts = 1;
+                }
+                else shellRestarts++;
+                if (shellRestarts >= 2 && !nativeFailed)
+                {
+                    nativeFailed = true;
+                    try { File.WriteAllText(Path.Combine(P.Root, "native-failed.flag"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")); } catch { }
+                    try
+                    {
+                        ni.ShowBalloonTip(15000, "已停止自动注入",
+                            "资源管理器在 60 秒内重启了两次，可能是注入出问题。点「重新取色（强制刷新）」可手动重试。",
+                            ToolTipIcon.Error);
+                    }
+                    catch { }
+                }
+                if (!nativeFailed)
+                {
+                    EnsureInjected();
+                    RefreshAll(true);
+                }
                 return;
             }
 
