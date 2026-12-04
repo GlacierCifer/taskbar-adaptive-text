@@ -23,6 +23,38 @@ if ($other) { exit }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# 文件监听桥：把 FileSystemWatcher（线程池）的事件转投到 UI 线程的消息窗口，
+# 否则 PowerShell 在 Application.Run() 阻塞期间无法执行回调脚本块。
+if (-not ('FsBridge' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public class FsBridge : NativeWindow {
+    private FileSystemWatcher _w;
+    public event Action Changed;
+    private const int WM_APP = 0x8000;
+    public FsBridge(string dir, string filter) {
+        CreateHandle(new CreateParams());
+        _w = new FileSystemWatcher(dir, filter);
+        _w.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size;
+        _w.Changed += (s, e) => Post();
+        _w.Created += (s, e) => Post();
+        _w.Renamed += (s, e) => Post();
+        _w.EnableRaisingEvents = true;
+    }
+    private void Post() { try { PostMessage(Handle, WM_APP + 1, IntPtr.Zero, IntPtr.Zero); } catch { } }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == WM_APP + 1) { var h = Changed; if (h != null) h(); return; }
+        base.WndProc(ref m);
+    }
+    public void Stop() { if (_w != null) { _w.EnableRaisingEvents = false; _w.Dispose(); } DestroyHandle(); }
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+}
+"@
+}
+
 $cfg = Read-Config
 $script:mode     = [string]$cfg.mode
 $script:color    = [string]$cfg.color
@@ -126,30 +158,33 @@ $null = Apply-Mode $script:mode $script:color $script:alpha $script:text
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 Update-MenuState
 
-# ---------------------------------------------------------------- 定时器
+# ---------------------------------------------------------------- 事件驱动
 
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 3000
-$timer.Add_Tick({
-    # 1) 面板改过设置？同步进来（面板已自行应用，这里只同步状态）
-    if (Test-Path $CfgFile) {
-        $stamp = (Get-Item $CfgFile).LastWriteTimeUtc
-        if ($stamp -ne $script:cfgStamp) {
-            $script:cfgStamp = $stamp
-            $c = Read-Config
-            if ([string]$c.mode -ne $script:mode) {
-                $script:mode     = [string]$c.mode
-                $script:color    = [string]$c.color
-                $script:alpha    = [int]$c.alpha
-                $script:text     = [string]$c.text
-                $script:lastKind = $null
-                Update-MenuState
-            }
-        }
+$script:motionBridge = $null
+
+function Sync-Config {
+    # 面板改过设置就同步状态（面板已自行应用，这里只更新内部状态）
+    if (-not (Test-Path $CfgFile)) { return }
+    $stamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+    if ($stamp -eq $script:cfgStamp) { return }
+    $script:cfgStamp = $stamp
+    $c = Read-Config
+    if ([string]$c.mode -ne $script:mode) {
+        $script:mode     = [string]$c.mode
+        $script:color    = [string]$c.color
+        $script:alpha    = [int]$c.alpha
+        $script:text     = [string]$c.text
+        $script:lastKind = $null
+        Update-MenuState
     }
+}
 
-    # 2) 目标文字色：自适应跟随壁纸，其余模式固定
+function Invoke-Evaluate {
+    Sync-Config
+
+    # 目标文字色：自适应跟随壁纸，其余模式固定
     if ($script:mode -eq 'auto') {
+        Ensure-MotionBridge
         $src = Get-TargetSource
         if ($src -and $src.Kind -ne $script:lastKind) {
             $script:lastKind = $src.Kind
@@ -167,10 +202,39 @@ $timer.Add_Tick({
         $script:desiredText = 'white'
     }
 
-    # 3) 外部改过系统深浅色（系统设置、PowerToys Light Switch 等）就纠回来
-    #    Set-TextMode 内部会比对当前值，已经一致时是空操作，不会反复写
+    # 外部改过系统深浅色就纠回来；值一致时 Set-TextMode 是空操作
     if ($script:desiredText) { Set-TextMode $script:desiredText }
-})
-$timer.Start()
+}
+
+function Ensure-MotionBridge {
+    # MotionWallpaper 不碰系统壁纸，只能监听它自己的 runtime.json；
+    # 程序目录在运行后才知道，所以每次评估时补挂一次
+    if ($script:motionBridge) { return }
+    $app = Get-MotionAppPath
+    if (-not $app) { return }
+    $cfgDir = Join-Path $app 'Config'
+    if (-not (Test-Path $cfgDir)) { return }
+    try {
+        $script:motionBridge = New-Object FsBridge -ArgumentList @($cfgDir, 'runtime.json')
+        $script:motionBridge.add_Changed({ Invoke-Evaluate })
+    } catch { $script:motionBridge = $null }
+}
+
+# 1) 系统设置变化：壁纸（Desktop）与深浅色（General）都走这个事件
+$upHandler = [Microsoft.Win32.UserPreferenceChangedEventHandler]{
+    param($sender, $e)
+    $cat = [string]$e.Category
+    if ($cat -eq 'Desktop' -or $cat -eq 'General' -or $cat -eq 'Color') {
+        Invoke-Evaluate
+    }
+}
+[Microsoft.Win32.SystemEvents]::add_UserPreferenceChanged($upHandler)
+
+# 2) 面板改了 config.json
+$cfgBridge = New-Object FsBridge -ArgumentList @($Root, 'config.json')
+$cfgBridge.add_Changed({ Invoke-Evaluate })
+
+# 3) 启动先算一次
+Invoke-Evaluate
 
 [System.Windows.Forms.Application]::Run()
