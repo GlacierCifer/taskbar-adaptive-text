@@ -127,9 +127,8 @@ if (Test-Path $icoSrc) { Copy-Item $icoSrc $icoDst -Force }
 $iconLoc = ''
 if (Test-Path $icoDst) { $iconLoc = $icoDst + ',0' }
 
-# 3. 确保本体存在
-$tbOk = Install-Tb
-if ($tbOk) { Start-Tb }
+# 3. 不再需要 TranslucentTB：透明和颜色都由自研 DLL 负责
+$tbOk = $true
 
 # 4. 快捷方式：只留托盘开机入口，桌面不建快捷方式
 $desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '任务栏外观.lnk'
@@ -169,10 +168,5 @@ Write-Host ''
 Write-Host "开机启动项：$lnkBoot"
 Write-Host "开始菜单：  $lnkStart"
 Write-Host '桌面不建快捷方式；托盘里会出现「任务栏外观」图标，右键切换模式。'
-if (-not $tbOk) {
-    Write-Host ''
-    Write-Host '注意：TranslucentTB 尚未装好。深色/浅色/自适应可用，' -ForegroundColor Yellow
-    Write-Host '“自定义底色”要等它装完后再用一次。' -ForegroundColor Yellow
-}
 Write-Host ''
 Write-Host '安装完成。' -ForegroundColor Green

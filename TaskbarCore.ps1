@@ -460,6 +460,7 @@ function Set-ClockModColor([string]$Color = '', [switch]$ClockOnly, [switch]$Dis
 # ------------------------------------------------ 托盘图标取色（自研 Windhawk mod）
 
 $TrayColorFile = Join-Path $Root 'tray-color.txt'
+$TaskbarBgFile = Join-Path $Root 'taskbar-bg.txt'
 $TrayModKey    = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-tray-colors'
 
 function Test-TrayMod {
@@ -575,6 +576,41 @@ function Install-NativeColors {
     return ($r -eq 'ok')
 }
 
+function Set-TaskbarBgFile([string]$Argb8) {
+    # 任务栏底色：#RRGGBBAA（和 TB 的 settings.json 同格式）。#00000000 = 全透明。
+    if ($Argb8 -notmatch '^#[0-9A-Fa-f]{8}$') { return $false }
+    $Argb8 = $Argb8.ToUpper()
+    try {
+        $cur = ''
+        if (Test-Path $TaskbarBgFile) { $cur = (Get-Content $TaskbarBgFile -Raw -ErrorAction SilentlyContinue) }
+        if ($cur) { $cur = $cur.Trim() }
+        if ($cur -ieq $Argb8) { return $true }
+        Set-Content -Path $TaskbarBgFile -Value $Argb8 -NoNewline -Encoding ascii
+        return $true
+    } catch { return $false }
+}
+
+function Get-TbStartupKey {
+    # TranslucentTB 的 MSIX 启动任务状态（0=禁用 1=用户禁用 2=启用 3=策略禁用）
+    $root = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
+    $pkg = Get-ChildItem $root -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -like '*TranslucentTB*' } | Select-Object -First 1
+    if (-not $pkg) { return $null }
+    foreach ($sub in (Get-ChildItem $pkg.PSPath -ErrorAction SilentlyContinue)) {
+        if ((Get-Item $sub.PSPath -ErrorAction SilentlyContinue).Property -contains 'State') { return $sub.PSPath }
+    }
+    return $null
+}
+
+function Set-TbStartupState([int]$State) {
+    $key = Get-TbStartupKey
+    if (-not $key) { return $false }
+    try {
+        Set-ItemProperty -Path $key -Name 'State' -Value $State -Type DWord -ErrorAction Stop
+        return $true
+    } catch { return $false }
+}
+
 function Apply-TextColor([string]$Desired) {
     # 颜色唯一出口：自研 DLL（优先）或 Windhawk mod 都读同一个颜色文件。
     # 两个都没有时才退：时钟 mod -> 系统深浅色。
@@ -595,7 +631,9 @@ function Apply-TextColor([string]$Desired) {
 }
 function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
     if ($m -notin @('dark', 'light', 'auto', 'custom')) { $m = 'auto' }
-    if ($m -eq 'custom') { Set-TbColor (Get-Hex8 $c $a) } else { Set-TbColor $null }
+    # 底色现在由自研 DLL 直接画（不再需要 TranslucentTB）
+    if ($m -eq 'custom') { Set-TaskbarBgFile (Get-Hex8 $c $a) | Out-Null }
+    else { Set-TaskbarBgFile '#00000000' | Out-Null }
 
     Save-Config $m $c $a $t $enforce
 

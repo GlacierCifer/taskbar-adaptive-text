@@ -101,7 +101,7 @@ $lblAlphaVal.Size = New-Object System.Drawing.Size(72, 22)
 $grp.Controls.Add($lblAlphaVal)
 
 $lblHint = New-Object System.Windows.Forms.Label
-$lblHint.Text = '0 = 完全透明　100 = 不透明　（底色由 TranslucentTB 应用，改一次重启它一次）'
+$lblHint.Text = '0 = 完全透明　100 = 不透明（直接生效，不用重启任何程序）'
 $lblHint.Location = New-Object System.Drawing.Point(60, 112)
 $lblHint.Size = New-Object System.Drawing.Size(340, 20)
 $lblHint.ForeColor = [System.Drawing.Color]::Gray
@@ -164,7 +164,7 @@ $chkEnforce.Checked = [bool]$cfg.enforce
 $form.Controls.Add($chkEnforce)
 
 if (-not $TbCfg) {
-    $lblStatus.Text = '未检测到 TranslucentTB：深色/浅色/自适应仍可用，自定义底色不可用。'
+    $lblStatus.Text = ''
 }
 
 $script:customRgb = [string]$cfg.color
@@ -182,7 +182,7 @@ switch ([string]$cfg.mode) {
 }
 
 function Update-CustomState {
-    $on = $rbCustom.Checked -and $TbCfg
+    $on = $rbCustom.Checked
     foreach ($c in @($swatch, $btnColor, $tb, $rbWhiteText, $rbBlackText, $lblAlpha, $lblAlphaVal, $lblHint, $lblText)) {
         $c.Enabled = $on
     }

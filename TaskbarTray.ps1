@@ -290,11 +290,30 @@ if (Test-Path 'HKLM:\SOFTWARE\Windhawk\Engine\Mods\taskbar-clock-customization')
     } catch { }
 }
 
-# 自研 DLL：不依赖 Windhawk，装了就注进当前 explorer
+# TranslucentTB 和自研 DLL 抢同一个 XAML 诊断（同一时间只能有一个消费者），
+# 我们接管透明后必须让它退场；开机自启请在「设置 > 应用 > 启动」里关掉。
+$tbProc = Get-Process TranslucentTB -ErrorAction SilentlyContinue
+if ($tbProc) {
+    $tbProc | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-WdLog 'stopped TranslucentTB (our DLL owns XAML diagnostics)'
+}
+# 它开机自启会先抢走 XAML 诊断，导致我们注入失败；关掉启动项（等价于任务管理器里禁用，卸载时恢复）
+$tbKey = Get-TbStartupKey
+if ($tbKey) {
+    try {
+        if ([int](Get-ItemProperty $tbKey -Name State -ErrorAction Stop).State -eq 2) {
+            [void](Set-TbStartupState 1)
+            Write-WdLog 'disabled TranslucentTB startup task'
+        }
+    } catch { }
+}
+
+# 自研 DLL：不依赖任何 mod 平台，装了就注进当前 explorer
 Install-NativeColors | Out-Null
 # 崩溃看门狗：取色模块万一让任务栏反复重启，先停掉它，别把 explorer 拖进循环
 $global:TaShellId = 0
 $global:TaShellStart = $null
+$global:TaInjectFails = 0
 
 $wdLog = Join-Path $env:TEMP 'textcolor-watchdog.log'
 function Write-WdLog([string]$m) {
@@ -318,19 +337,43 @@ $script:shellTimer.Add_Tick({
     $shellStart = $p.StartTime
     $p.Dispose()
 
-    if ($shellProcId -eq $global:TaShellId) { return }
+    # 同一个 shell：每 5 秒确认 DLL 还在（被 TB 抢了 TAP 或注入失败时重试）
+    if ($shellProcId -eq $global:TaShellId) {
+        if (-not (Test-NativeColors)) { return }
+        if ([TaInjector]::IsLoaded($shellProcId, 'TaskbarColors.dll')) {
+            $global:TaInjectFails = 0
+            return
+        }
+        $global:TaInjectFails++
+        Install-NativeColors | Out-Null
+        if ($global:TaInjectFails -eq 6) {
+            try {
+                $ni.ShowBalloonTip(10000, '任务栏取色未生效',
+                    '可能是 TranslucentTB 正占用任务栏的 XAML 诊断（同一时间只能有一个）。请卸载 TB 或关掉它的开机启动，然后重启一次资源管理器。',
+                    [System.Windows.Forms.ToolTipIcon]::Warning)
+            } catch { }
+        }
+        return
+    }
 
     $prevStart = $global:TaShellStart
     $global:TaShellId = $shellProcId
     $global:TaShellStart = $shellStart
+    $global:TaInjectFails = 0
     Write-WdLog ("shell changed id={0} start={1} prevStart={2}" -f $shellProcId, $shellStart, $prevStart)
 
-    if (-not $prevStart) { Install-NativeColors | Out-Null; return }
+    if (-not $prevStart) {
+        Install-NativeColors | Out-Null
+        Invoke-Evaluate
+        return
+    }
 
     $quick = (($shellStart - $prevStart).TotalSeconds -lt 60)
     if (-not $quick) {
         Write-WdLog "shell restarted normally, re-injecting"
         Install-NativeColors | Out-Null
+        Start-Sleep -Milliseconds 800
+        Invoke-Evaluate
         return
     }
 
@@ -347,6 +390,8 @@ $script:shellTimer.Add_Tick({
     if (-not $crashed) {
         Write-WdLog "fast restart without a crash record, re-injecting"
         Install-NativeColors | Out-Null
+        Start-Sleep -Milliseconds 800
+        Invoke-Evaluate
         return
     }
 

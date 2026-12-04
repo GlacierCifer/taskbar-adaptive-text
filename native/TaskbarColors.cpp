@@ -74,6 +74,11 @@ static constexpr uint32_t kNothingToDo = 0xFFFFFFFF;
 static std::atomic<uint32_t> g_colorRgb{kNothingToDo};
 static std::atomic<bool> g_dirty{false};
 static std::atomic<InstanceHandle> g_frameHandle{0};
+static std::atomic<InstanceHandle> g_backgroundHandle{0};
+static std::atomic<uint32_t> g_bgArgb{0xFFFFFFFF};
+static bool g_bgPainted = false;
+static wf::IInspectable g_origFill{nullptr};
+static wf::IInspectable g_origStroke{nullptr};
 static std::atomic<bool> g_running{true};
 
 static std::wstring ColorFilePath() {
@@ -356,6 +361,9 @@ class Watcher : public winrt::implements<Watcher, IVisualTreeServiceCallback2, w
                 if (EqualsA(type, L"SystemTray.SystemTrayFrame")) {
                     g_frameHandle.store(element.Handle);
                     g_dirty.store(true);
+                } else if (EqualsA(type, L"Taskbar.TaskbarBackground")) {
+                    g_backgroundHandle.store(element.Handle);
+                    g_dirty.store(true);
                 } else if (StartsWithA(type, L"SystemTray.")) {
                     // New tray icon (volume, network, a plugged-in device...):
                     // repaint the whole tray soon.
@@ -593,6 +601,45 @@ static void InjectTap(PVOID) {
     Log(L"# Inject -> %08X", hr);
 }
 
+static uint32_t ReadBackgroundFile() {
+    std::wstring path = ColorFilePath();
+    if (path.empty()) {
+        return 0xFFFFFFFF;
+    }
+    size_t slash = path.find_last_of(L'\\');
+    if (slash == std::wstring::npos) {
+        return 0xFFFFFFFF;
+    }
+    path = path.substr(0, slash + 1) + L"taskbar-bg.txt";
+
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0xFFFFFFFF;
+    }
+    char buf[128]{};
+    DWORD read = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr);
+    CloseHandle(h);
+
+    std::string text(buf, read);
+    size_t hash = text.find('#');
+    if (hash == std::string::npos || hash + 9 > text.size()) {
+        return 0xFFFFFFFF;
+    }
+    uint32_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        int hv = HexVal(text[hash + 1 + i]);
+        if (hv < 0) {
+            return 0xFFFFFFFF;
+        }
+        v = (v << 4) | (uint32_t)hv;
+    }
+    // #RRGGBBAA -> 0xAARRGGBB
+    uint32_t rr = (v >> 24) & 0xFF, gg = (v >> 16) & 0xFF, bb = (v >> 8) & 0xFF, aa = v & 0xFF;
+    return (aa << 24) | (rr << 16) | (gg << 8) | bb;
+}
+
 // ---------------------------------------------------------------------------
 // apply / restore passes (run on the taskbar UI thread)
 // ---------------------------------------------------------------------------
@@ -623,6 +670,75 @@ static bool WalkTray(com_ptr<Watcher> const& watcher, WalkState& state) {
     return true;
 }
 
+static void PaintBackground(DependencyObject const& node, bool restore, int& painted) {
+    winrt::hstring cls;
+    try {
+        cls = winrt::get_class_name(node);
+    } catch (...) {
+        return;
+    }
+
+    if (EqualsA(cls, L"Windows.UI.Xaml.Shapes.Rectangle")) {
+        try {
+            auto rect = node.try_as<Shapes::Rectangle>();
+            winrt::hstring name = rect.Name();
+            bool isFill = EqualsA(name, L"BackgroundFill");
+            bool isStroke = EqualsA(name, L"BackgroundStroke");
+            if (isFill || isStroke) {
+                wf::IInspectable& orig = isFill ? g_origFill : g_origStroke;
+                if (restore) {
+                    if (orig) {
+                        rect.Fill(orig.try_as<Media::Brush>());
+                    }
+                } else {
+                    if (!orig) {
+                        orig = rect.Fill();
+                    }
+                    uint32_t argb = g_bgArgb.load();
+                    wui::Color color;
+                    color.A = (uint8_t)((argb >> 24) & 0xFF);
+                    color.R = (uint8_t)((argb >> 16) & 0xFF);
+                    color.G = (uint8_t)((argb >> 8) & 0xFF);
+                    color.B = (uint8_t)(argb & 0xFF);
+                    rect.Fill(Media::SolidColorBrush{color});
+                    painted++;
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    int childCount = 0;
+    try {
+        childCount = Media::VisualTreeHelper::GetChildrenCount(node);
+    } catch (...) {
+        return;
+    }
+    for (int i = 0; i < childCount; i++) {
+        try {
+            PaintBackground(Media::VisualTreeHelper::GetChild(node, i), restore, painted);
+        } catch (...) {
+        }
+    }
+}
+
+static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& painted) {
+    InstanceHandle handle = g_backgroundHandle.load();
+    if (handle == 0) {
+        return;
+    }
+    wf::IInspectable obj{nullptr};
+    try {
+        obj = watcher->FromHandle(handle);
+    } catch (...) {
+        return;
+    }
+    auto fe = obj.try_as<FrameworkElement>();
+    if (!fe) {
+        return;
+    }
+    PaintBackground(fe.as<DependencyObject>(), restore, painted);
+}
 static void ApplyPass(PVOID) {
     uint32_t rgb = g_colorRgb.load();
     if (rgb == kNothingToDo) {
@@ -677,6 +793,13 @@ static void ApplyPass(PVOID) {
     if (state.painted > 0) {
         g_paintedAnything = true;
     }
+    if (g_bgArgb.load() != 0xFFFFFFFF) {
+        int bgPainted = 0;
+        ApplyBackground(watcher, false, bgPainted);
+        if (bgPainted > 0) {
+            g_bgPainted = true;
+        }
+    }
     if (g_lastApplied != rgb) {
         g_lastApplied = rgb;
         Log(L"# apply rgb=%06X painted=%d visited=%d", rgb, state.painted, state.visited);
@@ -696,6 +819,11 @@ static void RestorePass(PVOID) {
     WalkState state;
     state.clear = true;
     WalkTray(watcher, state);
+    if (g_bgPainted) {
+        int bgPainted = 0;
+        ApplyBackground(watcher, true, bgPainted);
+        g_bgPainted = false;
+    }
     Log(L"# restore cleared=%d", state.painted);
 }
 
@@ -755,7 +883,7 @@ static DWORD WINAPI WorkerThread(LPVOID) {
     g_trayWnd = tray;
 
     g_colorRgb.store(ReadColorFile());
-
+    g_bgArgb.store(ReadBackgroundFile());
     Log(L"# injecting, age=%llu", ProcessAgeSeconds());
     if (!RunFromWindowThread(tray, InjectTap, nullptr)) {
         Log(L"# RunFromWindowThread failed");
@@ -767,6 +895,12 @@ static DWORD WINAPI WorkerThread(LPVOID) {
         Sleep(1000);
         if (!IsWindow(tray)) {
             break;
+        }
+
+        uint32_t bg = ReadBackgroundFile();
+        if (bg != g_bgArgb.load()) {
+            g_bgArgb.store(bg);
+            g_dirty.store(true);
         }
 
         uint32_t rgb = ReadColorFile();

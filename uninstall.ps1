@@ -29,29 +29,11 @@ foreach ($t in $targets) {
     if (Test-Path $t) { Remove-Item $t -Force; Write-Host "已删除 $t" }
 }
 
-# 3. 还原 TranslucentTB 为完全透明
-$pkgDir = Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like '*TranslucentTB*' } | Select-Object -First 1
-if ($pkgDir) {
-    $tbCfg = Join-Path $pkgDir.FullName 'RoamingState\settings.json'
-    $pfn   = $pkgDir.Name
-    if (Test-Path $tbCfg) {
-        $cur = [regex]::Match((Get-Content $tbCfg -Raw), '(?s)"desktop_appearance"\s*:\s*\{.*?"color"\s*:\s*"([^"]*)"').Groups[1].Value
-        if ($cur -ine '#00000000') {
-            Get-Process TranslucentTB -ErrorAction SilentlyContinue | Stop-Process -Force
-            Start-Sleep -Milliseconds 500
-            $raw = Get-Content $tbCfg -Raw
-            $pattern = '(?s)("desktop_appearance"\s*:\s*\{.*?"accent"\s*:\s*")[^"]*(",\s*"color"\s*:\s*")[^"]*(")'
-            $new = [regex]::Replace($raw, $pattern, {
-                param($m)
-                $m.Groups[1].Value + 'clear' + $m.Groups[2].Value + '#00000000' + $m.Groups[3].Value
-            })
-            Set-Content -Path $tbCfg -Value $new -Encoding utf8 -NoNewline
-            Start-Process 'explorer.exe' -ArgumentList ("shell:AppsFolder\{0}!TranslucentTB" -f $pfn)
-            Write-Host 'TranslucentTB 已还原为完全透明'
-        }
-    }
-}
+if (Test-Path (Join-Path $dst 'TaskbarCore.ps1')) { $Root = $dst; . (Join-Path $dst 'TaskbarCore.ps1') }
+
+# 3. 把 TranslucentTB 的开机启动还回去（插件接管时把它关了，卸载后她应该能继续用 TB）
+$tbKey = Get-TbStartupKey
+if ($tbKey) { [void](Set-TbStartupState 2); Write-Host 'TranslucentTB 开机启动已恢复' }
 
 
 # 3b. 拆掉自研取色模块（删 XAML 调试键 + 清理旧的 Windhawk mod 注册）
