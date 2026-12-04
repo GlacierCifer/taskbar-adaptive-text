@@ -7,8 +7,8 @@ $ErrorActionPreference = 'Stop'
 # Usage (PowerShell):
 #   irm https://cdn.jsdelivr.net/gh/GlacierCifer/taskbar-adaptive-text@main/bootstrap.ps1 | iex
 #
-# Third-party add-on by ZhuSun (GlacierCifer).
-# Bugs: report to the author, NOT to the TranslucentTB maintainer.
+# By ZhuSun (GlacierCifer).
+# Bugs: report to the author.
 # ---------------------------------------------------------------
 
 $repo   = 'GlacierCifer/taskbar-adaptive-text'
