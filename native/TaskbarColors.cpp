@@ -723,7 +723,10 @@ static void PaintBackground(DependencyObject const& node, bool restore, int& pai
 }
 
 static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& painted) {
-    InstanceHandle handle = g_backgroundHandle.load();
+    // Walk up from the tray frame to the taskbar root and search down for the
+    // background rectangles. The TaskbarBackground handle alone goes stale when
+    // the shell rebuilds parts of the taskbar; the tray frame does not.
+    InstanceHandle handle = g_frameHandle.load();
     if (handle == 0) {
         return;
     }
@@ -737,9 +740,22 @@ static void ApplyBackground(com_ptr<Watcher> const& watcher, bool restore, int& 
     if (!fe) {
         return;
     }
-    PaintBackground(fe.as<DependencyObject>(), restore, painted);
-}
-static void ApplyPass(PVOID) {
+
+    DependencyObject root = fe.as<DependencyObject>();
+    for (int i = 0; i < 12; i++) {
+        DependencyObject parent{nullptr};
+        try {
+            parent = Media::VisualTreeHelper::GetParent(root);
+        } catch (...) {
+            break;
+        }
+        if (!parent) {
+            break;
+        }
+        root = parent;
+    }
+    PaintBackground(root, restore, painted);
+}static void ApplyPass(PVOID) {
     uint32_t rgb = g_colorRgb.load();
     if (rgb == kNothingToDo) {
         return;

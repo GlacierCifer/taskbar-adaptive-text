@@ -56,10 +56,10 @@ public class FsBridge : NativeWindow {
 }
 
 $cfg = Read-Config
-$script:mode     = [string]$cfg.mode
-$script:color    = [string]$cfg.color
-$script:alpha    = [int]$cfg.alpha
-$script:text     = [string]$cfg.text
+$script:textMode = [string]$cfg.text
+$script:bgMode   = [string]$cfg.bg
+$script:bgColor  = [string]$cfg.color
+$script:bgAlpha  = [int]$cfg.alpha
 $script:lastKind = $null
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
@@ -67,37 +67,79 @@ $script:desiredText = $null
 $script:lastHex = $null
 $script:clockMod = $false
 
-function Get-ModeLabel([string]$m) {
-    $labels = @{ dark = '深色'; light = '浅色'; auto = '自适应'; custom = '自定义' }
-    if ($labels.ContainsKey($m)) { return $labels[$m] }
-    return '自适应'
+# 旧版配置（mode 字段）迁移后立刻写回新格式，免得每次读都要转换
+if (Test-LegacyConfig) {
+    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce
+    $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+}
+
+function Get-TextLabel([string]$m) {
+    switch ($m) {
+        'white' { return '白色' }
+        'black' { return '黑色' }
+        default { return '自适应' }
+    }
+}
+
+function Get-BgLabel([string]$m) {
+    if ($m -eq 'custom') { return '自定义底色' }
+    return '透明'
 }
 
 function Update-MenuState {
-    $m = $script:mode
     if ($menu) {
-        $menu.Items[0].Checked = ($m -eq 'dark')
-        $menu.Items[1].Checked = ($m -eq 'light')
-        $menu.Items[2].Checked = ($m -eq 'auto')
-        $menu.Items[3].Checked = ($m -eq 'custom')
+        $miTextAuto.Checked  = ($script:textMode -eq 'auto')
+        $miTextWhite.Checked = ($script:textMode -eq 'white')
+        $miTextBlack.Checked = ($script:textMode -eq 'black')
+        $miBgClear.Checked   = ($script:bgMode -ne 'custom')
+        $miBgCustom.Checked  = ($script:bgMode -eq 'custom')
     }
     if ($ni) {
-        $ni.Text = ('任务栏外观：{0} · 第三方插件（有 bug 找 竺笋 / GlacierCifer）' -f (Get-ModeLabel $m))
+        $ni.Text = ('任务栏外观：{0}字 / {1}' -f (Get-TextLabel $script:textMode), (Get-BgLabel $script:bgMode))
     }
 }
 
-function Set-AndApply([string]$m) {
-    $script:mode = $m
-    $null = Apply-Mode $m $script:color $script:alpha $script:text $script:enforce
-    $script:lastKind = $null
+function Save-State {
+    Save-Config $script:textMode $script:bgMode $script:bgColor $script:bgAlpha $script:enforce
     $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
-$script:enforce  = [bool]$cfg.enforce
+}
+
+function Set-TextChoice([string]$m) {
+    $script:textMode = $m
+    $script:lastKind = $null
+    Save-State
+    Invoke-Evaluate
+    Update-MenuState
+}
+
+function Set-BgChoice([string]$m) {
+    $script:bgMode = $m
+    Save-State
+    Invoke-Evaluate
+    Invoke-EvaluateSoon
     Update-MenuState
 }
 
 function Open-Panel {
     # 用 wscript 拉起，避免控制台闪窗（面板内部会自己把窗口显式 Show 出来）
     Start-Process 'wscript.exe' -ArgumentList ('"' + (Join-Path $Root 'TaskbarPanel.vbs') + '"')
+}
+
+function Restart-Taskbar {
+    # 重新取色：DLL 注进 explorer 后无法单独卸载，要让它重新来一次只能重启任务栏
+    $ans = [System.Windows.Forms.MessageBox]::Show(
+        "会短暂黑屏/任务栏闪烁约 5 秒（窗口不会关）。`r`n`r`n用于取色卡住、或任务栏图标没变色时重置。继续？",
+        '重新取色', [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    if ($tbProc) { $tbProc | Stop-Process -Force -ErrorAction SilentlyContinue }
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    Start-Process 'explorer.exe'
+    Start-Sleep -Seconds 6
+    $null = Install-NativeColors
+    Start-Sleep -Seconds 2
+    Invoke-Evaluate
 }
 
 # ---------------------------------------------------------------- 托盘
@@ -114,35 +156,64 @@ $ni.Text = '任务栏外观 · 第三方插件（有 bug 找 竺笋 / GlacierCif
 $ni.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$null = $menu.Items.Add('深色（白字）')
-$null = $menu.Items.Add('浅色（黑字）')
-$null = $menu.Items.Add('自适应（跟随壁纸）')
-$null = $menu.Items.Add('自定义…')
-$null = $menu.Items.Add('-')
-$null = $menu.Items.Add('打开面板')
-$null = $menu.Items.Add('-')
-$null = $menu.Items.Add('关于 / 卸载')
-$null = $menu.Items.Add('退出')
 
-$menu.Items[0].Add_Click({ Set-AndApply 'dark' })
-$menu.Items[1].Add_Click({ Set-AndApply 'light' })
-$menu.Items[2].Add_Click({ Set-AndApply 'auto' })
-$menu.Items[3].Add_Click({ Open-Panel })
-$menu.Items[5].Add_Click({ Open-Panel })
-$menu.Items[7].Add_Click({
+# 文字颜色 ▸
+$miText = New-Object System.Windows.Forms.ToolStripMenuItem '文字颜色'
+$miTextAuto  = New-Object System.Windows.Forms.ToolStripMenuItem '自适应（跟随壁纸）'
+$miTextWhite = New-Object System.Windows.Forms.ToolStripMenuItem '白色'
+$miTextBlack = New-Object System.Windows.Forms.ToolStripMenuItem '黑色'
+[void]$miText.DropDownItems.Add($miTextAuto)
+[void]$miText.DropDownItems.Add($miTextWhite)
+[void]$miText.DropDownItems.Add($miTextBlack)
+[void]$menu.Items.Add($miText)
+
+# 任务栏底色 ▸
+$miBg = New-Object System.Windows.Forms.ToolStripMenuItem '任务栏底色'
+$miBgClear  = New-Object System.Windows.Forms.ToolStripMenuItem '完全透明'
+$miBgCustom = New-Object System.Windows.Forms.ToolStripMenuItem '自定义底色…'
+[void]$miBg.DropDownItems.Add($miBgClear)
+[void]$miBg.DropDownItems.Add($miBgCustom)
+[void]$menu.Items.Add($miBg)
+
+[void]$menu.Items.Add('-')
+$miReshoot = New-Object System.Windows.Forms.ToolStripMenuItem '重新取色（重启任务栏）'
+[void]$menu.Items.Add($miReshoot)
+
+$miPanel = New-Object System.Windows.Forms.ToolStripMenuItem '打开面板'
+[void]$menu.Items.Add($miPanel)
+[void]$menu.Items.Add('-')
+
+$miAbout = New-Object System.Windows.Forms.ToolStripMenuItem '关于 / 卸载'
+$miExit = New-Object System.Windows.Forms.ToolStripMenuItem '退出'
+[void]$menu.Items.Add($miAbout)
+[void]$menu.Items.Add($miExit)
+
+$miTextAuto.Add_Click({ Set-TextChoice 'auto' })
+$miTextWhite.Add_Click({ Set-TextChoice 'white' })
+$miTextBlack.Add_Click({ Set-TextChoice 'black' })
+$miBgClear.Add_Click({ Set-BgChoice 'clear' })
+$miBgCustom.Add_Click({ Open-Panel })
+$miReshoot.Add_Click({ Restart-Taskbar })
+$miPanel.Add_Click({ Open-Panel })
+
+$miAbout.Add_Click({
     $msg = @(
-        '任务栏文字自适应（第三方插件）',
+        '任务栏外观（第三方插件）',
         '',
         '作者：竺笋（GlacierCifer）',
-        '有 bug 请找作者反馈，与 TranslucentTB 原作者无关。',
+        '有 bug 请找作者反馈。',
+        '',
+        '现在不依赖 TranslucentTB / Windhawk：',
+        '透明和文字图标颜色都由本插件自己的 DLL 完成。',
         '',
         '卸载：运行安装目录里的 uninstall.cmd'
     ) -join "`r`n"
     $null = [System.Windows.Forms.MessageBox]::Show($msg, '关于')
 })
-$menu.Items[8].Add_Click({
+
+$miExit.Add_Click({
     $ans = [System.Windows.Forms.MessageBox]::Show(
-        "退出后自适应会停止（当前文字颜色会保留）。`r`n`r`n想再打开：开始菜单搜索「任务栏外观」。`r`n`r`n确定退出？",
+        "退出后自适应会停止（当前颜色会保留）。`r`n`r`n想再打开：开始菜单搜索「任务栏外观」。`r`n`r`n确定退出？",
         '任务栏外观', [System.Windows.Forms.MessageBoxButtons]::YesNo,
         [System.Windows.Forms.MessageBoxIcon]::Question)
     if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
@@ -157,9 +228,10 @@ $menu.Add_Opening({ Update-MenuState })
 $ni.ContextMenuStrip = $menu
 $ni.add_DoubleClick({ Open-Panel })
 
-# 启动时恢复上次模式
-$null = Apply-Mode $script:mode $script:color $script:alpha $script:text $script:enforce
+# 启动时按 config.json 恢复（文字颜色 + 底色）
+$null = Apply-Settings
 $script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
+Update-MenuState$script:cfgStamp = (Get-Item $CfgFile -ErrorAction SilentlyContinue).LastWriteTimeUtc
 $script:enforce  = [bool]$cfg.enforce
 Update-MenuState
 
@@ -176,21 +248,25 @@ function Sync-Config {
     $script:cfgStamp = $stamp
     $c = Read-Config
     $script:enforce = [bool]$c.enforce
-    if ([string]$c.mode -ne $script:mode) {
-        $script:mode     = [string]$c.mode
-        $script:color    = [string]$c.color
-        $script:alpha    = [int]$c.alpha
-        $script:text     = [string]$c.text
+    $bgChanged = (([string]$c.bg -ne $script:bgMode) -or ([string]$c.color -ne $script:bgColor) -or
+                  ([int]$c.alpha -ne $script:bgAlpha))
+    if (([string]$c.text -ne $script:textMode) -or $bgChanged) {
+        $script:textMode = [string]$c.text
+        $script:bgMode   = [string]$c.bg
+        $script:bgColor  = [string]$c.color
+        $script:bgAlpha  = [int]$c.alpha
         $script:lastKind = $null
         Update-MenuState
+        if ($bgChanged) { Invoke-EvaluateSoon }
     }
 }
 
 function Invoke-Evaluate {
     Sync-Config
 
-    # 目标文字色：自适应跟随壁纸，其余模式固定
-    if ($script:mode -eq 'auto') {
+    # 目标文字色：auto 跟随壁纸，white/black 固定
+    $lum = $null
+    if ($script:textMode -eq 'auto') {
         Ensure-MotionBridge
         Ensure-WeBridge
         # 首选：直接量"时钟/托盘背后"那片真实画面
@@ -211,18 +287,34 @@ function Invoke-Evaluate {
                 }
             }
         }
-    } elseif ($script:mode -eq 'light') {
+    } elseif ($script:textMode -eq 'black') {
         $script:desiredText = 'black'
-    } elseif ($script:mode -eq 'custom') {
-        $script:desiredText = $script:text
     } else {
         $script:desiredText = 'white'
     }
 
     if (-not $script:desiredText) { return }
 
-    # 统一出口：托盘图标写文件、时钟写 mod 设置；都没有才退回系统深浅色
+    # 底色和文字颜色一起应用
+    Apply-Background $script:bgMode $script:bgColor $script:bgAlpha
     Apply-TextColor $script:desiredText
+    try {
+        Add-Content (Join-Path $env:TEMP 'textcolor-eval.log') -Value ((Get-Date -Format 'HH:mm:ss') +
+            " text=$($script:textMode) bg=$($script:bgMode) lum=$lum desired=$($script:desiredText)")
+    } catch { }
+}
+
+$script:reevalTimer = New-Object System.Windows.Forms.Timer
+$script:reevalTimer.Interval = 1500
+$script:reevalTimer.Add_Tick({
+    $script:reevalTimer.Stop()
+    Invoke-Evaluate
+})
+
+function Invoke-EvaluateSoon {
+    # 底色刚变时，屏幕还没重绘；等 1.5 秒再量一次，避免按旧底色选文字颜色
+    $script:reevalTimer.Stop()
+    $script:reevalTimer.Start()
 }
 
 function Ensure-MotionBridge {

@@ -93,17 +93,54 @@ function Set-TbColor([string]$argb8) {
 # ------------------------------------------------ 配置
 
 function Read-Config {
-    $default = [pscustomobject]@{ mode = 'auto'; color = '#000000'; alpha = 60; text = 'white'; enforce = $false }
+    # 新模型：text（文字颜色）和 bg（任务栏底色）是两个独立维度
+    $default = [pscustomobject]@{ text = 'auto'; bg = 'clear'; color = '#1E3A5F'; alpha = 70; enforce = $false }
     if (-not (Test-Path $CfgFile)) { return $default }
     try {
         $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
-        if (-not $j.mode) { return $default }
-        return $j
+
+        # 旧格式（有 mode 字段）优先迁移：它的 text 字段是「白色/黑色」，不能当新格式
+        if ($j.mode) {
+            $text = 'auto'; $bg = 'clear'
+            switch ([string]$j.mode) {
+                'dark'   { $text = 'white' }
+                'light'  { $text = 'black' }
+                'custom' { $text = 'white'; $bg = 'custom'
+                           if ([string]$j.text -eq 'black') { $text = 'black' } }
+                default  { $text = 'auto' }
+            }
+            $color = [string]$j.color
+            if ($color -notmatch '^#[0-9A-Fa-f]{6}$') { $color = '#000000' }
+            return [pscustomobject]@{
+                text = $text; bg = $bg; color = $color
+                alpha = [int]$j.alpha; enforce = [bool]$j.enforce
+            }
+        }
+
+        if ($j.text -or $j.bg) {
+            $cfg = [pscustomobject]@{
+                text    = ([string]$j.text).ToLower()
+                bg      = ([string]$j.bg).ToLower()
+                color   = [string]$j.color
+                alpha   = [int]$j.alpha
+                enforce = [bool]$j.enforce
+            }
+            if ($cfg.text -notin @('auto', 'white', 'black')) { $cfg.text = 'auto' }
+            if ($cfg.bg -notin @('clear', 'custom')) { $cfg.bg = 'clear' }
+            if ($cfg.color -notmatch '^#[0-9A-Fa-f]{6}$') { $cfg.color = $default.color }
+            return $cfg
+        }
+
     } catch { return $default }
 }
 
-function Save-Config([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
-    [pscustomobject]@{ mode = $m; color = $c; alpha = $a; text = $t; enforce = $enforce } |
+function Test-LegacyConfig {
+    if (-not (Test-Path $CfgFile)) { return $false }
+    try { $j = Get-Content $CfgFile -Raw | ConvertFrom-Json; return [bool]$j.mode } catch { return $false }
+}
+
+function Save-Config([string]$Text, [string]$Bg, [string]$Color, [int]$Alpha, [bool]$Enforce = $false) {
+    [pscustomobject]@{ text = $Text; bg = $Bg; color = $Color; alpha = $Alpha; enforce = $Enforce } |
         ConvertTo-Json -Compress | Set-Content -Path $CfgFile -Encoding utf8
 }
 
@@ -629,23 +666,25 @@ function Apply-TextColor([string]$Desired) {
     }
     Set-TextMode $Desired
 }
-function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
-    if ($m -notin @('dark', 'light', 'auto', 'custom')) { $m = 'auto' }
-    # 底色现在由自研 DLL 直接画（不再需要 TranslucentTB）
-    if ($m -eq 'custom') { Set-TaskbarBgFile (Get-Hex8 $c $a) | Out-Null }
+function Apply-Background([string]$Bg, [string]$Color, [int]$Alpha) {
+    # 任务栏底色：custom 用配置色 + 透明度，其余全透明
+    if ($Bg -eq 'custom') { Set-TaskbarBgFile (Get-Hex8 $Color $Alpha) | Out-Null }
     else { Set-TaskbarBgFile '#00000000' | Out-Null }
+}
 
-    Save-Config $m $c $a $t $enforce
+function Get-DesiredTextColor([string]$TextMode) {
+    # 面板用：按文件源判断（托盘的自适应会用更准的实时截图）
+    if ($TextMode -eq 'white') { return 'white' }
+    if ($TextMode -eq 'black') { return 'black' }
+    $tm = Get-AutoTextMode
+    if ($tm) { return $tm }
+    return 'white'
+}
 
-    $desired = 'white'
-    if ($m -eq 'light') {
-        $desired = 'black'
-    } elseif ($m -eq 'auto') {
-        $tm = Get-AutoTextMode
-        if ($tm) { $desired = $tm }
-    } elseif ($m -eq 'custom') {
-        $desired = $t
-    }
-    Apply-TextColor $desired
-    return $m
+function Apply-Settings {
+    # 从 config.json 读一遍并全部应用（面板和托盘共用）
+    $cfg = Read-Config
+    Apply-Background $cfg.bg $cfg.color ([int]$cfg.alpha)
+    Apply-TextColor (Get-DesiredTextColor $cfg.text)
+    return $cfg
 }
