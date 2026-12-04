@@ -93,7 +93,7 @@ function Set-TbColor([string]$argb8) {
 # ------------------------------------------------ 配置
 
 function Read-Config {
-    $default = [pscustomobject]@{ mode = 'auto'; color = '#000000'; alpha = 60; text = 'white' }
+    $default = [pscustomobject]@{ mode = 'auto'; color = '#000000'; alpha = 60; text = 'white'; enforce = $false }
     if (-not (Test-Path $CfgFile)) { return $default }
     try {
         $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
@@ -102,8 +102,8 @@ function Read-Config {
     } catch { return $default }
 }
 
-function Save-Config([string]$m, [string]$c, [int]$a, [string]$t) {
-    [pscustomobject]@{ mode = $m; color = $c; alpha = $a; text = $t } |
+function Save-Config([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
+    [pscustomobject]@{ mode = $m; color = $c; alpha = $a; text = $t; enforce = $enforce } |
         ConvertTo-Json -Compress | Set-Content -Path $CfgFile -Encoding utf8
 }
 
@@ -362,7 +362,7 @@ function Get-ClockBandLuminance {
 
 # ------------------------------------------------ 应用模式
 
-function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t) {
+function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t, [bool]$enforce = $false) {
     switch ($m) {
         'dark'   { Set-TbColor $null; Set-TextMode 'white' }
         'light'  { Set-TbColor $null; Set-TextMode 'black' }
@@ -370,6 +370,6 @@ function Apply-Mode([string]$m, [string]$c, [int]$a, [string]$t) {
         'custom' { Set-TbColor (Get-Hex8 $c $a); Set-TextMode $t }
         default  { $m = 'auto'; Set-TbColor $null; $tm = Get-AutoTextMode; if ($tm) { Set-TextMode $tm } }
     }
-    Save-Config $m $c $a $t
+    Save-Config $m $c $a $t $enforce
     return $m
 }

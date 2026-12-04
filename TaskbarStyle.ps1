@@ -25,7 +25,7 @@ if ($Apply) {
     if (-not $PSBoundParameters.ContainsKey('Color')) { $Color = $cfg.color }
     if (-not $PSBoundParameters.ContainsKey('Alpha')) { $Alpha = [int]$cfg.alpha }
     if (-not $PSBoundParameters.ContainsKey('Text')) { $Text = $cfg.text }
-    $null = Apply-Mode $Mode $Color $Alpha $Text
+    $null = Apply-Mode $Mode $Color $Alpha $Text ([bool]$cfg.enforce)
     exit
 }
 
@@ -37,7 +37,7 @@ $cfg = Read-Config
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = '任务栏外观'
-$form.Size = New-Object System.Drawing.Size(468, 566)
+$form.Size = New-Object System.Drawing.Size(468, 610)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
@@ -156,6 +156,13 @@ $lblCredit.Size = New-Object System.Drawing.Size(420, 40)
 $lblCredit.ForeColor = [System.Drawing.Color]::DimGray
 $form.Controls.Add($lblCredit)
 
+$chkEnforce = New-Object System.Windows.Forms.CheckBox
+$chkEnforce.Text = '系统深浅色被其他工具改动时纠回（会影响开始菜单/通知中心）'
+$chkEnforce.Location = New-Object System.Drawing.Point(22, 516)
+$chkEnforce.Size = New-Object System.Drawing.Size(420, 40)
+$chkEnforce.Checked = [bool]$cfg.enforce
+$form.Controls.Add($chkEnforce)
+
 if (-not $TbCfg) {
     $lblStatus.Text = '未检测到 TranslucentTB：深色/浅色/自适应仍可用，自定义底色不可用。'
 
@@ -216,7 +223,7 @@ $btnApply.Add_Click({
     $lblStatus.Text = '正在应用…'
     $lblStatus.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
-    $null = Apply-Mode $m $script:customRgb ([int]$tb.Value) $t
+    $null = Apply-Mode $m $script:customRgb ([int]$tb.Value) $t ([bool]$chkEnforce.Checked)
     $desc = @{ dark = '深色（白字，完全透明）'; light = '浅色（黑字，完全透明）'; auto = '自适应（托盘里持续跟随壁纸）'; custom = '自定义' }[$m]
     $lblStatus.Text = ('已应用：' + $desc)
     $btnApply.Enabled = $true
