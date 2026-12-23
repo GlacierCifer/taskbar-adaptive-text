@@ -12,6 +12,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -872,6 +874,10 @@ class TrayApp : ApplicationContext
         };
         menu.Items.Add(miRefresh);
 
+        var miUpdate = new ToolStripMenuItem("检查更新…");
+        miUpdate.Click += (s, e) => CheckUpdate();
+        menu.Items.Add(miUpdate);
+
         miAutoStart = new ToolStripMenuItem("开机自动启动");
         miAutoStart.Click += (s, e) => ToggleAutoStart();
         menu.Items.Add(miAutoStart);
@@ -976,6 +982,94 @@ class TrayApp : ApplicationContext
         }
     }
 
+    void CheckUpdate()
+    {
+        try
+        {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            using (var wc = new WebClient())
+            {
+                wc.Headers.Add("User-Agent", "TaskbarAdaptiveText/" + Updater.Current);
+                wc.Encoding = Encoding.UTF8;
+                wc.Proxy = WebRequest.DefaultWebProxy;
+                string json = wc.DownloadString("https://api.github.com/repos/" + Updater.Repo + "/releases/latest");
+
+                var mt = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                if (!mt.Success) { MessageBox.Show("没有找到发布版本。", "检查更新"); return; }
+                string tag = mt.Groups[1].Value;
+                string latest = tag.TrimStart('v', 'V');
+                Version vCur, vNew;
+                if (!Version.TryParse(Updater.Current, out vCur) || !Version.TryParse(latest, out vNew))
+                {
+                    MessageBox.Show("版本号解析失败：" + tag, "检查更新");
+                    return;
+                }
+                if (vNew <= vCur)
+                {
+                    MessageBox.Show("已是最新版（v" + Updater.Current + "）。", "检查更新");
+                    return;
+                }
+
+                var mv = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.zip)\"");
+                if (!mv.Success)
+                {
+                    MessageBox.Show("发现 " + tag + "，但这个版本没有 zip 附件。", "检查更新");
+                    return;
+                }
+                string url = mv.Groups[1].Value.Replace("\\/", "/");
+                var r = MessageBox.Show("发现新版本 " + tag + "（当前 v" + Updater.Current + "）。\r\n\r\n现在下载并安装？（会自动重启资源管理器，约 5 秒）",
+                    "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r != DialogResult.Yes) return;
+
+                string zip = Path.Combine(Path.GetTempPath(), "tba-update.zip");
+                wc.DownloadFile(url, zip);
+
+                string dir = Path.Combine(Path.GetTempPath(), "tba-update");
+                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+                System.IO.Compression.ZipFile.ExtractToDirectory(zip, dir);
+
+                string newExe = null, newDll = null, newIco = null;
+                foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    string n = Path.GetFileName(f).ToLowerInvariant();
+                    if (n == "taskbartray.exe") newExe = f;
+                    else if (n.StartsWith("taskbarcolors") && n.EndsWith(".dll")) newDll = f;
+                    else if (n == "app.ico") newIco = f;
+                }
+                if (newExe == null || newDll == null)
+                {
+                    MessageBox.Show("更新包内容不完整。", "检查更新");
+                    return;
+                }
+
+                string exePath = Application.ExecutablePath;
+                string dllName = "TaskbarColors_" + DateTime.Now.ToString("yyMMddHHmmss") + ".dll";
+                string cmdPath = Path.Combine(Path.GetTempPath(), "tba-update.cmd");
+                string lines = "@echo off\r\n" +
+                    "ping 127.0.0.1 -n 3 >nul\r\n" +
+                    "taskkill /f /im explorer.exe >nul 2>&1\r\n" +
+                    "copy /y \"" + newExe + "\" \"" + exePath + "\" >nul\r\n" +
+                    "copy /y \"" + newDll + "\" \"" + Path.Combine(P.Root, dllName) + "\" >nul\r\n" +
+                    (newIco != null ? "copy /y \"" + newIco + "\" \"" + Path.Combine(P.Root, "app.ico") + "\" >nul\r\n" : "") +
+                    "ping 127.0.0.1 -n 3 >nul\r\n" +
+                    "start \"\" explorer.exe\r\n" +
+                    "ping 127.0.0.1 -n 2 >nul\r\n" +
+                    "start \"\" \"" + exePath + "\"\r\n";
+                File.WriteAllText(cmdPath, lines, Encoding.Default);
+                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + cmdPath + "\"")
+                {
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    CreateNoWindow = true
+                });
+                ExitApp();
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("检查更新失败：" + ex.Message, "检查更新");
+        }
+    }
+
     void ToggleAutoStart()
     {
         AutoStart.Set(!AutoStart.Enabled);
@@ -983,7 +1077,7 @@ class TrayApp : ApplicationContext
 
     void About()
     {
-        string msg = "任务栏外观（绿色版）\r\n\r\n作者：竺笋（GlacierCifer）\r\n有 bug 请找作者反馈。\r\n\r\n" +
+        string msg = "任务栏外观 v" + Updater.Current + "（绿色版）\r\n\r\n作者：竺笋（GlacierCifer）\r\n有 bug 请找作者反馈。\r\n\r\n" +
                      "卸载：右键菜单「卸载（清理系统开关）」后，删除整个程序文件夹即可。";
         MessageBox.Show(msg, "关于", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
@@ -1337,6 +1431,12 @@ class TrayApp : ApplicationContext
         }
         catch { }
     }
+}
+
+static class Updater
+{
+    public const string Current = "1.5.0";
+    public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
 static class Program

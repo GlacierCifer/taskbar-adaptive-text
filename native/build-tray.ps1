@@ -13,7 +13,7 @@ if (-not (Test-Path $csc)) { throw '找不到 csc.exe（需要 .NET Framework 4.
 
 $out = Join-Path $here 'TaskbarTray.exe'
 $icon = Join-Path $root 'app.ico'
-$args = @('/nologo', '/target:winexe', "/out:$out")
+$args = @('/nologo', '/target:winexe', '/r:System.IO.Compression.FileSystem.dll', "/out:$out")
 if (Test-Path $icon) { $args += "/win32icon:$icon" }
 $args += (Join-Path $here 'TaskbarTray.cs')
 
