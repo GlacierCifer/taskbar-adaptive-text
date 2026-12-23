@@ -109,7 +109,8 @@ static std::atomic<InstanceHandle> g_frameHandle{0};
 static std::atomic<InstanceHandle> g_backgroundHandle{0};
 static std::atomic<int> g_bgMode{0};
 static SRWLOCK g_bgPathLock = SRWLOCK_INIT;
-static std::wstring g_bgImagePath;        // 0=none/原版, 1=solid, 2=acrylic, 3=blur
+static std::wstring g_bgImagePath;
+static std::wstring g_imageLoadedPath;   // 当前 Image 元素里装的是哪张图        // 0=none/原版, 1=solid, 2=acrylic, 3=blur
 static std::atomic<uint32_t> g_bgArgb{0};
 static bool g_bgPainted = false;
 static wf::IInspectable g_origFill{nullptr};
@@ -834,10 +835,7 @@ static void EnsureBackgroundImage(Shapes::Rectangle const& rect, bool restore) {
                     panel.Children().RemoveAt(index);
                 }
             }
-            return;
-        }
-
-        if (existing) {
+            g_imageLoadedPath.clear();
             return;
         }
 
@@ -848,6 +846,10 @@ static void EnsureBackgroundImage(Shapes::Rectangle const& rect, bool restore) {
             ReleaseSRWLockShared(&g_bgPathLock);
         }
         if (path.empty()) {
+            return;
+        }
+        // 图没换就跳过；换了（磨砂 <-> 亚克力着色）就要重建 Source
+        if (existing && path == g_imageLoadedPath) {
             return;
         }
 
@@ -878,6 +880,12 @@ static void EnsureBackgroundImage(Shapes::Rectangle const& rect, bool restore) {
         }
         memcpy(dest, raw.data() + 8, need);
 
+        if (existing) {
+            existing.Source(wb);
+            g_imageLoadedPath = path;
+            Log(L"# blur image updated %dx%d", w, h);
+            return;
+        }
         Controls::Image image;
         image.Name(tag);
         image.Source(wb);
@@ -886,6 +894,7 @@ static void EnsureBackgroundImage(Shapes::Rectangle const& rect, bool restore) {
         image.VerticalAlignment(VerticalAlignment::Stretch);
         image.IsHitTestVisible(false);
         panel.Children().InsertAt(0, image);
+        g_imageLoadedPath = path;
         Log(L"# blur image inserted %dx%d", w, h);
     } catch (...) {
         Log(L"# blur image insert failed");

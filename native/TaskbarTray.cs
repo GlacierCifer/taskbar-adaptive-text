@@ -1438,7 +1438,7 @@ class TrayApp : ApplicationContext
 
 static class Updater
 {
-    public const string Current = "1.5.1";
+    public const string Current = "1.5.2";
     public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
