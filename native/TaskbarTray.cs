@@ -546,15 +546,20 @@ static class Sampler
     {
         try
         {
-            foreach (var p in Process.GetProcessesByName("MotionWallpaper"))
+            // 新版进程名是 motionwallpaper-agent / motionwallpaper-renderer / MotionWallpaper
+            foreach (var p in Process.GetProcesses())
             {
+                string n = p.ProcessName.ToLowerInvariant();
+                if (!n.StartsWith("motionwallpaper")) continue;
                 try
                 {
                     string dir = Path.GetDirectoryName(p.MainModule.FileName);
-                    for (int i = 0; i < 3 && dir != null; i++)
+                    for (int i = 0; i < 4 && dir != null; i++)
                     {
-                        string r = Path.Combine(dir, "runtime.json");
-                        if (File.Exists(r)) return r;
+                        string c1 = Path.Combine(dir, "Config", "runtime.json");
+                        if (File.Exists(c1)) return c1;
+                        string c2 = Path.Combine(dir, "runtime.json");
+                        if (File.Exists(c2)) return c2;
                         dir = Path.GetDirectoryName(dir);
                     }
                 }
@@ -564,29 +569,39 @@ static class Sampler
         catch { }
         return null;
     }
-
     static string MotionPoster(string runtime)
     {
         try
         {
             string s = File.ReadAllText(runtime, Encoding.UTF8);
-            var m = Regex.Match(s, "\"poster\"\\s*:\\s*\"([^\"]+)\"");
-            if (m.Success)
+            var mm = Regex.Match(s, "\"activeMediaId\"\\s*:\\s*\"([^\"]+)\"");
+            if (!mm.Success) return null;
+            string media = mm.Groups[1].Value;
+            var mg = Regex.Match(s, "\"activeGroupId\"\\s*:\\s*\"([^\"]+)\"");
+            string group = mg.Success ? mg.Groups[1].Value : "";
+            string appRoot = Path.GetDirectoryName(Path.GetDirectoryName(runtime));
+            if (appRoot != null)
             {
-                string p = m.Groups[1].Value.Replace("\\\\", "\\").Replace("/", "\\");
+                string p = Path.Combine(appRoot, "Wallpapers", "Groups", group, "Videos", media, "poster.png");
                 if (File.Exists(p)) return p;
+                string wp = Path.Combine(appRoot, "Wallpapers");
+                if (Directory.Exists(wp))
+                {
+                    foreach (var f in Directory.GetFiles(wp, "poster.*", SearchOption.AllDirectories))
+                        if (f.IndexOf(media, StringComparison.OrdinalIgnoreCase) >= 0) return f;
+                }
             }
         }
         catch { }
         return null;
     }
 }
-
 static class Accent
 {
     const string DwmKey = @"Software\Microsoft\Windows\DWM";
     const string AccKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
     static int lastRgb = -1;
+    public static int LastRgb { get { return lastRgb; } }
 
     public static int Update()
     {
@@ -1269,8 +1284,14 @@ class TrayApp : ApplicationContext
                     if (tray != IntPtr.Zero && Win32.GetWindowRect(tray, out tr))
                     {
                         Color tint;
-                        try { tint = ColorTranslator.FromHtml(cfg.Color); }
-                        catch { tint = Color.FromArgb(30, 58, 95); }
+                        int accentRgb = Accent.LastRgb;
+                        if (accentRgb >= 0)
+                            tint = Color.FromArgb((accentRgb >> 16) & 0xFF, (accentRgb >> 8) & 0xFF, accentRgb & 0xFF);
+                        else
+                        {
+                            try { tint = ColorTranslator.FromHtml(cfg.Color); }
+                            catch { tint = Color.FromArgb(30, 58, 95); }
+                        }
                         string img = BuildBlurRaw(tr.Right - tr.Left, tr.Bottom - tr.Top, tint, cfg.Alpha / 100.0 * 0.85);
                         if (img != null) return "image:" + img;
                     }
@@ -1327,9 +1348,9 @@ class TrayApp : ApplicationContext
                 lastSig = Sampler.TaskbarSig;
             }
 
+            if (cfg.Accent == "follow") Accent.Update();
             ApplyBackground();
             ApplyText();
-            if (cfg.Accent == "follow") Accent.Update();
             EnsureInjected();
             if (force) { expectDllBy = DateTime.Now.AddSeconds(6); dllWarned = false; }
             P.Log("text=" + cfg.Text + " bg=" + cfg.Bg);
@@ -1438,7 +1459,7 @@ class TrayApp : ApplicationContext
 
 static class Updater
 {
-    public const string Current = "1.5.2";
+    public const string Current = "1.5.3";
     public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
