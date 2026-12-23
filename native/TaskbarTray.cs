@@ -1292,7 +1292,7 @@ class TrayApp : ApplicationContext
                             try { tint = ColorTranslator.FromHtml(cfg.Color); }
                             catch { tint = Color.FromArgb(30, 58, 95); }
                         }
-                        string img = BuildBlurRaw(tr.Right - tr.Left, tr.Bottom - tr.Top, tint, cfg.Alpha / 100.0 * 0.85);
+                        string img = BuildBlurRaw(tr.Right - tr.Left, tr.Bottom - tr.Top, tint, cfg.Alpha / 100.0 * 0.36);   // 亚克力：淡一点，让模糊占主导（默认 ~25%）
                         if (img != null) return "image:" + img;
                     }
                     return "clear";
@@ -1459,7 +1459,7 @@ class TrayApp : ApplicationContext
 
 static class Updater
 {
-    public const string Current = "1.5.3";
+    public const string Current = "1.5.4";
     public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
