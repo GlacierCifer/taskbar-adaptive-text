@@ -97,42 +97,42 @@ Windows 11 的任务栏文字颜色只有白、黑两档，绑定在「Windows �
 ## 托盘菜单
 
 ```
-文字颜色   ▸  自适应（跟随壁纸）/ 白色 / 黑色
+文字颜色   ▸  自适应（跟随壁纸明暗）/ 白色 / 黑色
 任务栏底色 ▸  原版 / 完全透明 / 磨砂玻璃 / 亚克力 / 自定义颜色…
+重点色（强调色）▸  跟随壁纸主色 / 不修改
 ────────────────────────
-重新取色（重启任务栏）
-打开面板
+重新取色（强制刷新）
+检查更新…
+开机自动启动
 ────────────────────────
-关于 / 卸载
+关于
+卸载（清理系统开关）
 退出
 ```
 
-- 「重新取色」会确认后重启一次任务栏（约 5 秒闪烁，窗口不关），用于注入卡住时重置。
-- 「打开面板」是完整设置界面，也可以从托盘图标双击打开。
+- 「重新取色」：强制重新采样，并重启一次资源管理器让 DLL 重新注入。
+- 「检查更新…」：拉 GitHub 最新 Release，有新版本就问你要不要下载安装（自动替换 exe/DLL 并重启）。
+- 「自定义颜色…」会弹一个小窗：选颜色 + 不透明度滑条。
 
 ## 代码结构
 
 ```
-TaskbarCore.ps1        加载器：$Root、$Credit，dot-source lib\ 下的模块
-TaskbarTray.ps1        托盘图标 + 菜单 + 自适应定时器 + 崩溃看门狗
-TaskbarStyle.ps1       面板（文字颜色 / 任务栏底色）
-TaskbarTextColor.ps1   一次性提权助手（安装/卸载 DLL、旧的兼容设置）
-lib\Config.ps1         配置读写、旧格式迁移
-lib\Sampling.ps1       壁纸来源、亮度采样、文字颜色判定
-lib\Native.ps1         自研 DLL 注入、颜色文件、底色样式
-lib\Compat.ps1         兼容层：旧时钟 mod、系统深浅色兜底、TB 启动项
-native\TaskbarColors.cpp   注入 explorer 的 DLL 源码（TAP + XAML 改色/改底色）
-native\build.ps1           用 Windhawk 自带 clang 重新编译 DLL
-windhawk\                  同一套逻辑的 Windhawk mod 版本（可选兜底，不装）
+native\TaskbarTray.cs      托盘程序（C#，编成 native\TaskbarTray.exe）：
+                           菜单 / 配置 / 采样 / 注入 / 强调色 / 看门狗 / 检查更新
+native\TaskbarColors.cpp   注入 explorer 的 DLL（TAP + XAML 改色 / 改底色 / 插入模糊图片）
+native\build-tray.ps1      csc 编译托盘 exe
+native\build.ps1           clang 编译 DLL
+TaskbarTray.ps1 + lib\     旧 PowerShell 托盘（保留作参考/回退，默认不启动）
+TaskbarTextColor.ps1       提权助手（安装/卸载系统开关）
+install.ps1 / uninstall.ps1
 ```
 
 ## 原理（四句话）
 
-1. **颜色/底色**：`native\TaskbarColors.dll` 被注入 explorer，通过 XAML 诊断拿到任务栏的视觉树，把背景矩形的 `Fill`、时钟/日期/托盘字形文字的 `Foreground` 设成两个颜色文件里的值。
-2. **自适应**：抓「壁纸层窗口」（Progman 下的 WorkerW）截图，取任务栏右侧（时钟/托盘）背后的平均亮度，阈值 140 决定白/黑；抓不到画面就回退壁纸文件。
-3. **注入**：托盘进程用 `OpenProcess` + `CreateRemoteThread(LoadLibraryW)` 把 DLL 注进 explorer；登录时一次、任务栏进程换了再注一次；DLL 在 explorer 启动 12 秒后才碰 XAML。
-4. **安全兜底**：托盘每 5 秒确认 DLL 还在；发现任务栏真崩过（事件日志有 Explorer 的 Application Error）就停用注入，避免崩溃循环。
-
+1. **颜色**：`native\TaskbarColors.dll` 注入 explorer，XAML 诊断拿到视觉树，改 `BackgroundFill` 的 Fill、时钟/日期/托盘字形的 Foreground。
+2. **自适应**：抓任务栏右端（时钟+托盘）画面，按**被压住的像素谁的面积大**决定白字/黑字（深色多→白字）。
+3. **底色**：原版 / 透明直接设置；磨砂是托盘抓壁纸 → 模糊 → DLL 往背景层插 `Image` 元素；亚克力 = 模糊 + 着色。
+4. **重点色**：壁纸自带的 `schemecolor` 优先，没有就用画面主色 → 写 DWM/Accent 注册表并广播重绘。
 ## 已知限制
 
 - **文字与图标只有白/黑两档**：这是按壁纸明暗反色的目的，不是缺功能。
