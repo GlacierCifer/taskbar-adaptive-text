@@ -1048,22 +1048,26 @@ static void ApplyPass(PVOID) {
     if (state.painted > 0) {
         g_paintedAnything = true;
     }
+    bool bgDirty = false;
     if (g_bgMode.load() == 0) {
         if (g_bgPainted) {
             int bgPainted = 0;
             ApplyBackground(watcher, true, bgPainted);
             g_bgPainted = false;
+            bgDirty = true;
         }
     } else {
         int bgPainted = 0;
         ApplyBackground(watcher, false, bgPainted);
         if (bgPainted > 0) {
             g_bgPainted = true;
+            bgDirty = true;
         }
     }
-    if (g_lastApplied != clockRgb) {
+    // 改底色也要写日志：托盘靠这行判断"取色模块有没有响应"
+    if (g_lastApplied != clockRgb || bgDirty) {
         g_lastApplied = clockRgb;
-        Log(L"# apply clock=%06X tray=%06X painted=%d", clockRgb, trayRgb, state.painted);
+        Log(L"# apply clock=%06X tray=%06X bg=%d painted=%d", clockRgb, trayRgb, g_bgMode.load(), state.painted);
     }
 }
 

@@ -1403,6 +1403,7 @@ class TrayApp : ApplicationContext
                 {
                     try
                     {
+                        P.Log("balloon: inject-failed pid=" + pid + " fails=" + injectFails);
                         ni.ShowBalloonTip(10000, "任务栏取色未生效",
                             "可能是 TranslucentTB 正占用任务栏的 XAML 诊断。请卸载 TB 或关掉它的开机启动，然后重启一次资源管理器。",
                             ToolTipIcon.Warning);
@@ -1420,8 +1421,10 @@ class TrayApp : ApplicationContext
                 {
                     string log = Path.Combine(Path.GetTempPath(), "taskbar-tray-colors.log");
                     DateTime mtime = File.Exists(log) ? File.GetLastWriteTime(log) : DateTime.MinValue;
-                    if (mtime < expectDllBy.AddSeconds(-6))
+                    // DLL 每 30 秒写一次心跳；晚于一个心跳周期才说明真没响应（之前用 -6 秒，改底色不写日志会误报）
+                    if (mtime < expectDllBy.AddSeconds(-35))
                     {
+                        try { P.Log("balloon: dll-no-response mtime=" + mtime.ToString("HH:mm:ss") + " expect=" + expectDllBy.ToString("HH:mm:ss")); } catch { }
                         ni.ShowBalloonTip(10000, "取色模块没响应",
                             "文字/底色改了但任务栏没动。点「重新取色（强制刷新）」可以恢复。", ToolTipIcon.Warning);
                     }
@@ -1435,7 +1438,7 @@ class TrayApp : ApplicationContext
 
 static class Updater
 {
-    public const string Current = "1.5.0";
+    public const string Current = "1.5.1";
     public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
