@@ -832,6 +832,7 @@ class TrayApp : ApplicationContext
     readonly System.Windows.Forms.Timer guardTimer, wdTimer;
     Cfg cfg;
     ulong lastSig;
+    string lastWallKey = "";
     int shellId, injectFails;
     int shellRestarts;
     DateTime restartWindow = DateTime.MinValue;
@@ -1329,6 +1330,18 @@ class TrayApp : ApplicationContext
     DateTime expectDllBy = DateTime.MinValue;
     bool dllWarned = false;
 
+    string WallpaperKey()
+    {
+        try
+        {
+            string p = Sampler.TargetPath();
+            if (string.IsNullOrEmpty(p)) return "";
+            long t = 0;
+            try { if (File.Exists(p)) t = File.GetLastWriteTimeUtc(p).Ticks; } catch { }
+            return p + "|" + t;
+        }
+        catch { return ""; }
+    }
     void RefreshAll(bool force)
     {
         try
@@ -1340,6 +1353,15 @@ class TrayApp : ApplicationContext
             // 面板可能改过配置
             var fresh = Cfg.Load();
             cfg = fresh;
+
+            // 壁纸源变了（换了壁纸）→ 强制重算，不靠任务栏像素指纹（模糊/亚克力时那条像素是我们自己的旧图，不会变）
+            string wk = WallpaperKey();
+            if (wk.Length > 0 && wk != lastWallKey)
+            {
+                if (lastWallKey.Length > 0) P.Log("wallpaper changed -> " + (wk.Length > 80 ? wk.Substring(wk.Length - 80) : wk));
+                lastWallKey = wk;
+                force = true;
+            }
 
             if (!force)
             {
@@ -1459,7 +1481,7 @@ class TrayApp : ApplicationContext
 
 static class Updater
 {
-    public const string Current = "1.5.4";
+    public const string Current = "1.5.5";
     public const string Repo = "GlacierCifer/taskbar-adaptive-text";
 }
 
